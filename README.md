@@ -268,6 +268,6 @@ It is intended as a portfolio and learning project relevant to roles and teams i
 
 **Fayyaz Khan**, **Atharva Bhardwaj**, **Divyanshu Ranjan**
 
-GitHub: [@fayyazkhan08](https://github.com/fayyazkhan08) [@Atharva0603](https://github.com/Atharva0630) [@divyanshusvm](https://github.com/divyanshusvm)
+GitHub: [@fayyazkhan08](https://github.com/fayyazkhan08) [@Atharva0630](https://github.com/Atharva0630) [@divyanshusvm](https://github.com/divyanshusvm)
 
 Repository: [real-time-aml-detection-platform](https://github.com/fayyazkhan08/real-time-aml-detection-platform)
