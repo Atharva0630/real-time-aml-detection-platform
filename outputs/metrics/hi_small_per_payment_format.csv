@@ -1,0 +1,25 @@
+model,features,payment_format,transactions,laundering,flagged,caught,recall,precision
+logistic_regression,all_features,ACH,119195,834,8562,374,0.44844124700239807,0.043681382854473254
+logistic_regression,all_features,Cheque,347008,60,0,0,0.0,
+logistic_regression,all_features,Credit Card,250247,33,0,0,0.0,
+logistic_regression,all_features,Cash,91737,19,0,0,0.0,
+logistic_regression,all_features,Bitcoin,24329,10,1,0,0.0,0.0
+logistic_regression,all_features,Wire,30276,0,0,0,,
+xgboost,all_features,ACH,119195,834,482,335,0.40167865707434053,0.6950207468879668
+xgboost,all_features,Cheque,347008,60,0,0,0.0,
+xgboost,all_features,Credit Card,250247,33,0,0,0.0,
+xgboost,all_features,Cash,91737,19,0,0,0.0,
+xgboost,all_features,Bitcoin,24329,10,1,0,0.0,0.0
+xgboost,all_features,Wire,30276,0,0,0,,
+logistic_regression,no_payment_format,ACH,119195,834,16364,517,0.6199040767386091,0.03159374236128086
+logistic_regression,no_payment_format,Cheque,347008,60,3538,4,0.06666666666666667,0.0011305822498586771
+logistic_regression,no_payment_format,Credit Card,250247,33,6174,2,0.06060606060606061,0.00032393909944930353
+logistic_regression,no_payment_format,Cash,91737,19,1308,1,0.05263157894736842,0.0007645259938837921
+logistic_regression,no_payment_format,Bitcoin,24329,10,498,0,0.0,0.0
+logistic_regression,no_payment_format,Wire,30276,0,4,0,,0.0
+xgboost,no_payment_format,ACH,119195,834,266,145,0.17386091127098321,0.5451127819548872
+xgboost,no_payment_format,Cheque,347008,60,3,0,0.0,0.0
+xgboost,no_payment_format,Credit Card,250247,33,0,0,0.0,
+xgboost,no_payment_format,Cash,91737,19,0,0,0.0,
+xgboost,no_payment_format,Bitcoin,24329,10,2,0,0.0,0.0
+xgboost,no_payment_format,Wire,30276,0,0,0,,
