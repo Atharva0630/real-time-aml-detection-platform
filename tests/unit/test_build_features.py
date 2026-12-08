@@ -56,6 +56,43 @@ def brute_force(df, i):
         "receiver_minutes_since_prev_in":
             (t - r_all["timestamp"].max()).total_seconds() / 60 if len(r_all) else -1,
         "receiver_distinct_senders_before": r_all["from_account_id"].nunique(),
+        **pattern_brute_force(df, i),
+    }
+
+
+def pattern_brute_force(df, i):
+    row = df.loc[i]
+    t, a, b = row["timestamp"], row["from_account_id"], row["to_account_id"]
+    earlier = df[df["timestamp"] < t]
+    w6 = earlier[earlier["timestamp"] >= t - pd.Timedelta("6h")]
+    w24 = earlier[earlier["timestamp"] >= t - pd.Timedelta("24h")]
+
+    def is_new_pair(r):
+        same = df[(df["from_account_id"] == r["from_account_id"])
+                  & (df["to_account_id"] == r["to_account_id"])]
+        return same["timestamp"].min() == r["timestamp"]
+
+    s6 = w6[w6["from_account_id"] == a]
+    r6 = w6[w6["to_account_id"] == b]
+    sender_in = w24[w24["to_account_id"] == a]
+    sender_in_all = earlier[earlier["to_account_id"] == a]
+    receiver_out_all = earlier[earlier["from_account_id"] == b]
+    in_usd = sender_in["amount_paid"].sum()
+    return {
+        "sender_out_count_6h": len(s6),
+        "sender_new_receivers_6h": sum(is_new_pair(r) for _, r in s6.iterrows()),
+        "receiver_in_count_6h": len(r6),
+        "receiver_new_senders_6h": sum(is_new_pair(r) for _, r in r6.iterrows()),
+        "sender_in_count_24h": len(sender_in),
+        "sender_in_log_usd_24h": np.log10(1 + in_usd),
+        "sender_minutes_since_last_in":
+            (t - sender_in_all["timestamp"].max()).total_seconds() / 60 if len(sender_in_all) else -1,
+        "amount_vs_recent_in": np.log10(1 + row["amount_paid"]) - np.log10(1 + in_usd),
+        "receiver_out_count_24h": int((w24["from_account_id"] == b).sum()),
+        "receiver_minutes_since_last_out":
+            (t - receiver_out_all["timestamp"].max()).total_seconds() / 60 if len(receiver_out_all) else -1,
+        "is_reverse_pair_seen": bool(((earlier["from_account_id"] == b)
+                                      & (earlier["to_account_id"] == a)).any()),
     }
 
 
@@ -74,7 +111,8 @@ def test_features_ignore_future_rows():
     cutoff = df["timestamp"].quantile(0.5)
     full = build_features(df, {"US Dollar": 1.0})
     past = build_features(df[df["timestamp"] <= cutoff], {"US Dollar": 1.0})
-    cols = [c for c in past.columns if c.startswith(("sender_", "receiver_"))] + ["is_new_counterparty"]
+    cols = [c for c in past.columns if c.startswith(("sender_", "receiver_"))] + [
+        "is_new_counterparty", "amount_vs_recent_in", "is_reverse_pair_seen"]
     pd.testing.assert_frame_equal(past[cols], full.loc[past.index, cols], check_dtype=False)
 
 

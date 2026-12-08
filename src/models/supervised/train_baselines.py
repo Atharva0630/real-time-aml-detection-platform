@@ -34,8 +34,14 @@ PAYMENT_FORMATS = ["ACH", "Bitcoin", "Cash", "Cheque", "Credit Card", "Reinvestm
 HEAVY_TAILED = [
     "sender_out_count_24h", "receiver_in_count_24h",
     "sender_distinct_receivers_before", "receiver_distinct_senders_before",
+    "sender_out_count_6h", "sender_new_receivers_6h",
+    "receiver_in_count_6h", "receiver_new_senders_6h",
+    "sender_in_count_24h", "receiver_out_count_24h",
 ]
-MINUTES = ["sender_minutes_since_prev_out", "receiver_minutes_since_prev_in"]
+MINUTES = [
+    "sender_minutes_since_prev_out", "receiver_minutes_since_prev_in",
+    "sender_minutes_since_last_in", "receiver_minutes_since_last_out",
+]
 
 # Share of transactions an investigation team could review (for the workload view)
 ALERT_BUDGETS = [0.001, 0.005, 0.01]   # top 0.1%, 0.5%, 1% of transactions
@@ -53,9 +59,9 @@ def prepare_features(df, feature_columns, use_payment_format=True):
 
     # Compress long-tailed counts; turn "minutes since previous" (-1 = none) into
     # a has-history flag plus a log value
-    for col in HEAVY_TAILED:
+    for col in [c for c in HEAVY_TAILED if c in X]:
         X[col] = np.log1p(X[col])
-    for col in MINUTES:
+    for col in [c for c in MINUTES if c in X]:
         X[f"{col}_has_prev"] = (X[col] >= 0).astype("float64")
         X[col] = np.log1p(X[col].clip(lower=0))
 

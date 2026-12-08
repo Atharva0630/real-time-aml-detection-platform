@@ -32,6 +32,17 @@ def fake_feature_table(n=3000, seed=0):
         "receiver_in_log_usd_24h": rng.normal(3, 1, n),
         "receiver_minutes_since_prev_in": np.where(rng.random(n) < 0.2, -1, rng.uniform(0, 500, n)),
         "receiver_distinct_senders_before": rng.poisson(2, n),
+        "sender_out_count_6h": rng.poisson(2, n),
+        "sender_new_receivers_6h": rng.poisson(1, n),
+        "receiver_in_count_6h": rng.poisson(2, n),
+        "receiver_new_senders_6h": rng.poisson(1, n),
+        "sender_in_count_24h": rng.poisson(2, n),
+        "sender_in_log_usd_24h": rng.normal(3, 1, n),
+        "sender_minutes_since_last_in": np.where(rng.random(n) < 0.3, -1, rng.uniform(0, 900, n)),
+        "amount_vs_recent_in": rng.normal(0, 1, n),
+        "receiver_out_count_24h": rng.poisson(2, n),
+        "receiver_minutes_since_last_out": np.where(rng.random(n) < 0.3, -1, rng.uniform(0, 900, n)),
+        "is_reverse_pair_seen": rng.random(n) < 0.05,
     })
     # a learnable signal: ACH + many receivers
     is_ach = (df["payment_format"] == "ACH").to_numpy(dtype="float64", na_value=0.0)
@@ -39,7 +50,7 @@ def fake_feature_table(n=3000, seed=0):
     df["is_laundering"] = (rng.random(n) < 1 / (1 + np.exp(-logit))).astype("int8")
     # Nullable boolean columns, like the Arrow-backed ones pandas reads from Parquet
     for col in ["is_cross_currency", "is_self_transfer", "is_same_bank",
-                "is_weekend", "is_new_counterparty"]:
+                "is_weekend", "is_new_counterparty", "is_reverse_pair_seen"]:
         df[col] = df[col].astype("boolean")
     return df
 

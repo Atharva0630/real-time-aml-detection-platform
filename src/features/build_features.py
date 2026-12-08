@@ -41,7 +41,16 @@ FEATURE_COLUMNS = [
     # receiver history (strictly earlier transactions only)
     "receiver_in_count_24h", "receiver_in_log_usd_24h",
     "receiver_minutes_since_prev_in", "receiver_distinct_senders_before",
+    # laundering-pattern features (strictly earlier transactions only)
+    "sender_out_count_6h", "sender_new_receivers_6h",          # fan-out
+    "receiver_in_count_6h", "receiver_new_senders_6h",         # fan-in
+    "sender_in_count_24h", "sender_in_log_usd_24h",            # money received by the sender
+    "sender_minutes_since_last_in", "amount_vs_recent_in",     # pass-through / layering
+    "receiver_out_count_24h", "receiver_minutes_since_last_out",  # receiver passes money on
+    "is_reverse_pair_seen",                                     # receiver paid sender before (cycle)
 ]
+
+PATTERN_WINDOW = "6h"
 
 
 # ---------------------------------------------------------------- exchange rates
@@ -137,6 +146,102 @@ def _side_features(df, key, other, prefix, direction):
     return out.reindex(df.index)
 
 
+# ---------------------------------------------------------------- pattern features
+def _past_window_sums(df, key, cols, window):
+    """Per-key sums of `cols` over [t - window, t) (same minute excluded)."""
+    s = df[[key, "timestamp", "_txn_order", *cols]].sort_values(
+        [key, "timestamp", "_txn_order"], kind="mergesort")
+    rolled = (
+        s.set_index("timestamp").groupby(key, sort=False)[cols]
+        .rolling(window, closed="left").sum()
+    )
+    out = pd.DataFrame(np.nan_to_num(rolled.to_numpy()), index=s.index, columns=cols)
+    return out.reindex(df.index)
+
+
+def _cross_window_sums(df, event_key, query_key, cols, window):
+    """
+    For each row, sums of `cols` over events where the row's `query_key` account
+    appears as `event_key`, in [t - window, t). Example: event_key='_to_key',
+    query_key='_from_key' gives money RECEIVED by the sender before this payment.
+    """
+    events = df[[event_key, "timestamp", *cols]].rename(columns={event_key: "_acct"})
+    events["_qidx"] = -1
+    queries = df[[query_key, "timestamp"]].rename(columns={query_key: "_acct"})
+    for c in cols:
+        queries[c] = 0.0
+    queries["_qidx"] = np.arange(len(df))
+    both = pd.concat([events, queries], ignore_index=True).sort_values(
+        ["_acct", "timestamp", "_qidx"], kind="mergesort")
+    rolled = (
+        both.set_index("timestamp").groupby("_acct", sort=False)[cols]
+        .rolling(window, closed="left").sum()
+    )
+    values = np.nan_to_num(rolled.to_numpy())
+    is_query = both["_qidx"].to_numpy() >= 0
+    result = np.zeros((len(df), len(cols)))
+    result[both["_qidx"].to_numpy()[is_query]] = values[is_query]
+    return pd.DataFrame(result, index=df.index, columns=cols)
+
+
+def _cross_minutes_since(df, event_key, query_key):
+    """Minutes since the query account last appeared as `event_key` (strictly earlier)."""
+    events = (df[[event_key, "timestamp"]].rename(columns={event_key: "_acct"})
+              .drop_duplicates().sort_values("timestamp"))
+    events["_event_time"] = events["timestamp"]
+    queries = df[[query_key, "timestamp"]].rename(columns={query_key: "_acct"})
+    queries["_qidx"] = np.arange(len(df))
+    queries = queries.sort_values("timestamp", kind="mergesort")
+    merged = pd.merge_asof(queries, events, on="timestamp", by="_acct",
+                           direction="backward", allow_exact_matches=False)
+    minutes = (merged["timestamp"] - merged["_event_time"]).dt.total_seconds() / 60
+    result = np.full(len(df), -1.0)                      # -1 = never before
+    result[merged["_qidx"].to_numpy()] = minutes.fillna(-1).to_numpy()
+    return pd.Series(result, index=df.index)
+
+
+def _pattern_features(df):
+    """Fan-out, fan-in, pass-through and cycle features."""
+    out = pd.DataFrame(index=df.index)
+    df = df.copy()
+    df["_one"] = 1.0
+
+    # Is this (sender, receiver) pair appearing for the first time at this minute?
+    first_seen = df.groupby(["_from_key", "_to_key"])["timestamp"].transform("min")
+    df["_new_pair"] = (first_seen == df["timestamp"]).astype("float64")
+
+    # Fan-out: how many payments / payments to brand-new receivers in the last 6h
+    fo = _past_window_sums(df, "_from_key", ["_one", "_new_pair"], PATTERN_WINDOW)
+    out["sender_out_count_6h"] = fo["_one"]
+    out["sender_new_receivers_6h"] = fo["_new_pair"]
+
+    # Fan-in: how many payments / payments from brand-new senders in the last 6h
+    fi = _past_window_sums(df, "_to_key", ["_one", "_new_pair"], PATTERN_WINDOW)
+    out["receiver_in_count_6h"] = fi["_one"]
+    out["receiver_new_senders_6h"] = fi["_new_pair"]
+
+    # Pass-through: money the SENDER received in the last 24h before paying out
+    sin = _cross_window_sums(df, "_to_key", "_from_key", ["_one", "amount_usd"], WINDOW)
+    out["sender_in_count_24h"] = sin["_one"]
+    out["sender_in_log_usd_24h"] = np.log10(1 + sin["amount_usd"])
+    out["sender_minutes_since_last_in"] = _cross_minutes_since(df, "_to_key", "_from_key")
+    out["amount_vs_recent_in"] = np.log10(1 + df["amount_usd"]) - out["sender_in_log_usd_24h"]
+
+    # Chain: the RECEIVER has itself been paying money out in the last 24h
+    rout = _cross_window_sums(df, "_from_key", "_to_key", ["_one"], WINDOW)
+    out["receiver_out_count_24h"] = rout["_one"]
+    out["receiver_minutes_since_last_out"] = _cross_minutes_since(df, "_from_key", "_to_key")
+
+    # Cycle: the receiver paid this sender at some strictly earlier time
+    pair_first = (df.groupby(["_from_key", "_to_key"])["timestamp"].min()
+                  .rename("_rev_first").reset_index()
+                  .rename(columns={"_from_key": "_to_key", "_to_key": "_from_key"}))
+    rev = df[["_from_key", "_to_key", "timestamp"]].merge(
+        pair_first, on=["_from_key", "_to_key"], how="left")
+    out["is_reverse_pair_seen"] = (rev["_rev_first"] < rev["timestamp"]).to_numpy()
+    return out
+
+
 # ---------------------------------------------------------------- main build
 def build_features(df, usd_per):
     df = df.copy()
@@ -157,8 +262,9 @@ def build_features(df, usd_per):
 
     sender = _side_features(df, "_from_key", "_to_key", "sender", "out")
     receiver = _side_features(df, "_to_key", "_from_key", "receiver", "in")
+    pattern = _pattern_features(df)
     df = df.drop(columns=["_from_key", "_to_key", "_txn_order"])
-    return pd.concat([df, sender, receiver], axis=1)
+    return pd.concat([df, sender, receiver, pattern], axis=1)
 
 
 def assign_split(timestamps, dataset):
