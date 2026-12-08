@@ -1,0 +1,6 @@
+data:
+  raw_dir: data/raw/ibm_aml
+  processed_dir: data/processed
+  quarantine_dir: data/quarantine
+ingestion:
+  chunksize: 500000
