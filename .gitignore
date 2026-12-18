@@ -9,3 +9,5 @@ data/quarantine/
 outputs/models/
 *.parquet
 data/features/
+outputs/cases/
+outputs/agent/
