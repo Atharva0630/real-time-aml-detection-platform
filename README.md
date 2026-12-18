@@ -1,5 +1,7 @@
 # Real-Time AML Detection Platform
 
+**Team project** by Fayyaz Khan, Atharva Bhardwaj and Divyanshu Ranjan.
+
 Explainable anti-money-laundering (AML) detection on IBM's synthetic AML transactions dataset (HI-Small, 5.08 million transactions). The pipeline ingests and validates raw transactions, builds leakage-safe behavioural features, scores every transaction with XGBoost, explains each alert with SHAP reason codes, turns scores into a 0-100 risk score with High/Medium/Low tiers, and serves the alerts in a Streamlit investigation dashboard with case management.
 
 > **Status (December 2026):** the batch pipeline, risk scoring and dashboard work end to end on HI-Small. An AI investigation assistant is experimental. Graph features, streaming (Kafka), orchestration (Airflow) and Docker are planned and not built yet; see [Roadmap](#roadmap).
