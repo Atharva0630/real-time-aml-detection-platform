@@ -74,7 +74,7 @@ flowchart LR
 
 ## Dashboard
 
-Run `streamlit run app/dashboard.py` (or double-click `run_dashboard.bat` on Windows).
+Run `streamlit run app/dashboard.py` (or double-click `run_dashboard.bat` on Windows). It opens straight after cloning, using the alert and metric files already in `outputs/`; the account-level views need the feature files from pipeline step 2.
 
 - **Overview:** transactions scored, alert counts by tier, open cases, alerts over time, alerts by payment format and the most common reasons.
 - **Alert queue:** highest risk first, filtered by tier, case status, payment format, minimum risk score, date range and account ID.
@@ -90,7 +90,7 @@ Run `streamlit run app/dashboard.py` (or double-click `run_dashboard.bat` on Win
 
 ### Prerequisites
 
-- Python 3.10 or newer (developed on Python 3.15, Windows)
+- Python 3.12 or newer (developed and tested on Python 3.15, Windows)
 - Git
 - The IBM AML dataset: download `HI-Small_Trans.csv` from [Kaggle](https://www.kaggle.com/datasets/ealtman2019/ibm-transactions-for-anti-money-laundering-aml)
 - Optional, for the AI assistant only: [Ollama](https://ollama.com) with `ollama pull qwen3:4b`
