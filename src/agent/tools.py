@@ -9,6 +9,7 @@ Rules built into every tool:
 """
 
 import json
+import re
 from pathlib import Path
 
 import numpy as np
@@ -17,6 +18,8 @@ import pandas as pd
 EDGE_COLUMNS = ["txn_id", "timestamp", "from_account_id", "to_account_id",
                 "amount_usd", "payment_format"]
 MAX_ROWS = 5          # transactions listed per tool call (keeps prompts small and fast)
+STRONG_SHARE = 0.5    # strong pass-through: received at least half of the alert amount...
+STRONG_HOURS = 6      # ...and started paying out within 6 hours (same as the 6h feature window)
 
 
 # ---------------------------------------------------------------- data access
@@ -86,6 +89,61 @@ TOOL_SCHEMAS = [
         {"account_id": ACCOUNT}, ["account_id"]),
 ]
 TOOL_NAMES = [t["function"]["name"] for t in TOOL_SCHEMAS]
+TOOL_PARAMS = {t["function"]["name"]: t["function"]["parameters"] for t in TOOL_SCHEMAS}
+
+
+# ---------------------------------------------------------------- repairing tool calls
+# Small models often garble tool calls: they wrap the arguments in another
+# {"function": ..., "arguments": {...}}, or invent argument names. These are fixed here.
+ACCOUNT_ID_FORMAT = re.compile(r"^\d+_[0-9A-Za-z]+$")
+WRAPPER_KEYS = ("function", "name", "tool", "arguments", "parameters", "args")
+ARG_ALIASES = {
+    "account_a": {"sender", "sender_account", "sender_id", "from_account", "from_account_id",
+                  "source", "account1", "account_1", "a"},
+    "account_b": {"receiver", "receiver_account", "receiver_id", "to_account", "to_account_id",
+                  "destination", "account2", "account_2", "b"},
+    "account_id": {"account", "id", "accountid", "account_number", "sender", "receiver",
+                   "sender_account", "receiver_account"},
+    "hours": {"window_hours", "hours_back", "lookback_hours", "window", "lookback"},
+}
+
+
+def _parse_json(value):
+    if isinstance(value, str):
+        try:
+            return json.loads(value) if value.strip() else {}
+        except json.JSONDecodeError:
+            return None
+    return value
+
+
+def normalize_tool_call(name, arguments):
+    """Repair common garbling. Returns (tool name, arguments, repaired?)."""
+    args, repaired = _parse_json(arguments), False
+    for _ in range(3):                                   # unwrap up to 3 levels of nesting
+        if not isinstance(args, dict) or not any(k in args for k in WRAPPER_KEYS):
+            break
+        fn = args.get("function", args.get("name", args.get("tool")))
+        if isinstance(fn, dict):                         # {"function": {"name": ..., "arguments": ...}}
+            args, repaired = fn, True
+            continue
+        if isinstance(fn, str) and fn in TOOL_NAMES:
+            name = fn                                    # the nested name is what the model meant
+        inner = _parse_json(args.get("arguments", args.get("parameters", args.get("args"))))
+        rest = {k: v for k, v in args.items() if k not in WRAPPER_KEYS}
+        args, repaired = {**(inner if isinstance(inner, dict) else {}), **rest}, True
+    if not isinstance(args, dict) or name not in TOOL_PARAMS:
+        return name, arguments, False
+    allowed = TOOL_PARAMS[name]["properties"]
+    fixed = {}
+    for key, value in args.items():
+        target = key if key in allowed else next(
+            (p for p in allowed if key.lower() in ARG_ALIASES.get(p, ())), None)
+        if target != key:
+            repaired = True                              # renamed, or dropped if unknown
+        if target is not None:
+            fixed.setdefault(target, value)
+    return name, fixed, repaired
 
 
 # ---------------------------------------------------------------- tools
@@ -109,6 +167,9 @@ class InvestigationTools:
         self.seen_txn_ids = set()
         self.seen_accounts = {str(self.alert["from_account_id"]), str(self.alert["to_account_id"])}
         self.seen_amounts = []
+        # What the check tools concluded, in code. Used for the evidence summary the model
+        # gets before writing its report, and to catch reports that contradict the tools.
+        self.findings = {"money_loop": {}, "pass_through": {}}
         self._record_amount(self.alert["amount_usd"])
         self.seen_txn_ids.add(str(self.alert["txn_id"]))
         self._load([self.alert["from_account_id"], self.alert["to_account_id"]])
@@ -144,7 +205,19 @@ class InvestigationTools:
         account_id = str(account_id).strip()
         if not account_id:
             raise ValueError("account_id is required")
+        if not ACCOUNT_ID_FORMAT.match(account_id):
+            raise ValueError(f"'{account_id}' is not an account ID. Use a real ID from the tool "
+                             f"results, e.g. the sender {self.alert['from_account_id']} or the "
+                             f"receiver {self.alert['to_account_id']}.")
         return account_id
+
+    def _usage(self, name):
+        """A correct example call, shown to the model when it gets the arguments wrong."""
+        s, r = str(self.alert["from_account_id"]), str(self.alert["to_account_id"])
+        example = {"account_id": s, "account_a": s, "account_b": r}
+        required = TOOL_PARAMS[name]["required"]
+        return (f"Call it with flat arguments like {json.dumps({p: example.get(p, '') for p in required})}"
+                if required else "Call it with no arguments: {}")
 
     # ---- dispatcher
     def call(self, name, arguments=None):
@@ -162,7 +235,7 @@ class InvestigationTools:
         try:
             return getattr(self, name)(**arguments)
         except TypeError as exc:
-            return {"error": f"Bad arguments for {name}: {exc}"}
+            return {"error": f"Bad arguments for {name}: {exc}. {self._usage(name)}"}
         except (ValueError, KeyError) as exc:
             return {"error": str(exc)}
 
@@ -251,14 +324,31 @@ class InvestigationTools:
             return sorted((out_src & in_dst) - {a, b})[:MAX_ROWS]
         via_ab, via_ba = via(a, b), via(b, a)
         self.seen_accounts.update(via_ab + via_ba)
+        direct = bool(len(ab) and len(ba))
+        through = bool(via_ba) and bool(len(ab) or via_ab)
+        if direct or through:
+            parts = []
+            if direct:
+                parts.append(f"money went both ways directly ({len(ab)} payment(s) from {a} "
+                             f"to {b}, {len(ba)} from {b} back to {a})")
+            if through:
+                parts.append(f"money also went from {b} back to {a} through {', '.join(via_ba)}")
+            verdict = "LOOP FOUND: " + "; ".join(parts) + ". A money loop is strong evidence."
+        else:
+            verdict = (f"NO LOOP: no money went from {b} back to {a}, "
+                       "directly or through one intermediary account.")
+        self.findings["money_loop"][tuple(sorted((a, b)))] = {
+            "loop": direct or through, "direct": direct, "through_intermediary": through,
+            "verdict": verdict}
         return {
+            "verdict": verdict,
             "account_a": a, "account_b": b,
             "direct_a_to_b": self._txn_rows(ab.tail(MAX_ROWS), a),
             "direct_b_to_a": self._txn_rows(ba.tail(MAX_ROWS), a),
-            "direct_loop": bool(len(ab) and len(ba)),
+            "direct_loop": direct,
             "intermediaries_a_to_b": via_ab,
             "intermediaries_b_to_a": via_ba,
-            "loop_through_intermediary": bool(via_ba) and bool(len(ab) or via_ab),
+            "loop_through_intermediary": through,
         }
 
     def check_pass_through(self, account_id, hours=24):
@@ -277,17 +367,55 @@ class InvestigationTools:
         if not inc.empty and not out.empty:
             minutes = round((out["timestamp"].min() - inc["timestamp"].min()).total_seconds() / 60, 1)
         alert_amount = float(self.alert["amount_usd"])
+        share = received / alert_amount if alert_amount else 0.0
+        gap_hours = round(minutes / 60, 1) if minutes is not None else None
+
+        # The verdict is worked out here, in code, so the model never has to do the arithmetic.
+        if received == 0:
+            strength = "none"
+            verdict = f"NO PASS-THROUGH: {account_id} received no money in the {hours} hours before the alert."
+        elif gap_hours is None:
+            strength = "none"
+            verdict = (f"NO PASS-THROUGH: {account_id} received ${received:,.2f} but paid nothing "
+                       "out after it in this window.")
+        else:
+            weak_because = []
+            if share < STRONG_SHARE:
+                weak_because.append(f"it is only {share:.0%} of the alert amount "
+                                    f"(strong needs {STRONG_SHARE:.0%} or more)")
+            if gap_hours > STRONG_HOURS:
+                weak_because.append(f"{gap_hours} hours passed between money in and money out "
+                                    f"(strong needs {STRONG_HOURS} hours or less)")
+            strength = "weak" if weak_because else "strong"
+            verdict = (f"{strength.upper()} PASS-THROUGH: {account_id} received ${received:,.2f} "
+                       f"({share:.0%} of the ${alert_amount:,.2f} alert amount) and started paying "
+                       f"out {gap_hours} hours later.")
+            if weak_because:
+                verdict += " Weak because " + " and ".join(weak_because) + "."
+        self.findings["pass_through"][account_id] = {
+            "strength": strength, "share_of_alert_amount": round(share, 3),
+            "hours_from_first_in_to_first_out": gap_hours, "verdict": verdict}
         return {
+            "verdict": verdict,
+            "strength": strength,
             "account_id": account_id, "window_hours": hours,
+            "alert_amount_usd": round(alert_amount, 2),
             "received_usd": round(received, 2), "paid_out_after_receiving_usd": round(paid, 2),
-            "received_as_share_of_alert_amount": round(received / alert_amount, 3) if alert_amount else None,
+            "received_as_share_of_alert_amount": round(share, 3) if alert_amount else None,
             "paid_out_share_of_received": round(paid / received, 3) if received else None,
             "minutes_from_first_in_to_first_out": minutes,
-            "guide": "Strong pass-through: received is at least half of the alert amount AND "
-                     "money left within a few hours. Small or old inflows are weak evidence.",
+            "hours_from_first_in_to_first_out": gap_hours,
             "incoming": self._txn_rows(inc.tail(MAX_ROWS), account_id),
             "outgoing_after": self._txn_rows(out.tail(MAX_ROWS), account_id),
         }
+
+    def evidence_summary(self):
+        """Plain-English verdicts from the check tools, worked out by code (not by the model)."""
+        lines = [f"Alert amount: ${float(self.alert['amount_usd']):,.2f} "
+                 f"(transaction {self.alert['txn_id']})."]
+        lines += [f["verdict"] for f in self.findings["money_loop"].values()]
+        lines += [f["verdict"] for f in self.findings["pass_through"].values()]
+        return lines
 
     def get_related_alerts(self, account_id):
         account_id = self._check_account(account_id)

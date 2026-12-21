@@ -35,11 +35,15 @@ def evidence_chips(txn_ids):
     return " ".join(f'<span class="pill">{t}</span>' for t in txn_ids) or '<span class="muted">none</span>'
 
 
-def fact_check_message(fc):
-    """(level, text) where level is 'success' or 'warning'."""
-    if fc.get("grounded"):
-        return "success", (f"Fact check passed: {fc.get('cited_txn_ids', 0)} transaction IDs and "
-                           f"{fc.get('amounts_checked', 0)} amounts all match the data the agent saw.")
+def fact_check_message(fc, cc=None):
+    """(level, text) where level is 'success' or 'warning'. cc = the consistency check, if any."""
+    contradictions = (cc or {}).get("issues", [])
+    if fc.get("grounded") and not contradictions:
+        text = (f"Fact check passed: {fc.get('cited_txn_ids', 0)} transaction IDs and "
+                f"{fc.get('amounts_checked', 0)} amounts all match the data the agent saw.")
+        if cc is not None:
+            text += " No claims contradict the tools' verdicts."
+        return "success", text
     problems = []
     if fc.get("unknown_txn_ids"):
         problems.append(f"unknown transaction IDs {', '.join(fc['unknown_txn_ids'])}")
@@ -48,6 +52,7 @@ def fact_check_message(fc):
     if fc.get("unsupported_amounts"):
         problems.append("amounts not found in the data: "
                         + ", ".join(f"${a:,.2f}" for a in fc["unsupported_amounts"]))
+    problems += contradictions
     return "warning", "Fact check found issues - treat these parts with caution: " + "; ".join(problems)
 
 
@@ -58,6 +63,7 @@ def case_note(result):
              f"(confidence {r['confidence']}).", r["summary"]]
     for p in r.get("patterns", []):
         lines.append(f"- {p['pattern']}: {', '.join(p.get('evidence_txn_ids', []))}")
-    if not result["fact_check"].get("grounded"):
+    if (not result["fact_check"].get("grounded")
+            or not result.get("consistency_check", {}).get("consistent", True)):
         lines.append("(Fact check flagged issues - verify before relying on this.)")
     return "\n".join(lines)

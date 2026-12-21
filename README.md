@@ -93,7 +93,7 @@ Run `streamlit run app/dashboard.py` (or double-click `run_dashboard.bat` on Win
 - Python 3.12 or newer (developed and tested on Python 3.15, Windows)
 - Git
 - The IBM AML dataset: download `HI-Small_Trans.csv` from [Kaggle](https://www.kaggle.com/datasets/ealtman2019/ibm-transactions-for-anti-money-laundering-aml)
-- Optional, for the AI assistant only: [Ollama](https://ollama.com) with `ollama pull qwen3:4b`
+- Optional, for the AI assistant only: [Ollama](https://ollama.com) with `ollama pull qwen3:4b-instruct-2507-q4_K_M` (the non-thinking build of Qwen3 4B; the original `qwen3:4b` reasons in plain text before every tool call and is several times slower)
 
 ### Setup
 
@@ -139,6 +139,8 @@ Optional AI assistant (Ollama running):
 ```bash
 python -m src.agent.investigator --alert ALERT-000001
 ```
+
+On a 4 GB GPU, add `--num-gpu 99` (or set the environment variable `AGENT_NUM_GPU=99`) so the whole model runs on the GPU; otherwise Ollama may leave part of it on the CPU.
 
 ### Tests
 

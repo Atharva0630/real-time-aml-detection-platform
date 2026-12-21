@@ -90,7 +90,8 @@ with st.sidebar:
         help="Shows the true labels from the synthetic dataset. Real investigators would not "
              "see these; use it only to check how the system performs.")
     with st.expander("AI agent settings"):
-        agent_model = st.text_input("Local model (Ollama)", value="qwen3:4b")
+        from src.agent.llm import DEFAULT_MODEL
+        agent_model = st.text_input("Local model (Ollama)", value=DEFAULT_MODEL)
     st.caption(f"Dataset: IBM synthetic AML · {DATASET} · test period")
     open_cases = int(alerts["status"].isin(OPEN_STATUSES).sum())
     st.caption(f"Open cases: **{open_cases:,}** of {len(alerts):,}")
@@ -358,7 +359,7 @@ def render_ai_tab(choice, alert):
         st.markdown("#### Mitigating factors")
         for m in r.get("mitigating_factors", []) or ["None reported."]:
             st.markdown(f"- {m}")
-        level, text = agent_view.fact_check_message(fc)
+        level, text = agent_view.fact_check_message(fc, saved.get("consistency_check"))
         (st.success if level == "success" else st.warning)(text)
         if st.button("Add AI summary to case notes", key=f"note_ai_{choice}"):
             note = ((alert.get("note") or "") + "\n\n" + agent_view.case_note(saved)).strip()

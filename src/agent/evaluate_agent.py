@@ -8,11 +8,13 @@ scoring the agent; the agent itself never sees them.
 Measures
 - recommendation vs truth: does it escalate laundering more often than non-laundering?
 - fact check: how often reports contain IDs/amounts the tools never returned
+- consistency check: how often reports contradict the check tools' verdicts
 - tool use: how often the model gathered evidence by itself (no standard plan needed)
 - speed: seconds per investigation
 
 Usage (from the project root, Ollama running):
     python -m src.agent.evaluate_agent --dataset HI-Small --n 20
+    python -m src.agent.evaluate_agent --dataset HI-Small --n 20 --num-gpu 99 --num-ctx 8192
 """
 
 import argparse
@@ -48,18 +50,23 @@ def summarise(rows):
     out["precision_of_escalate_%"] = round(df.loc[esc, "is_laundering"].mean() * 100, 1) if esc.any() else None
     out["base_rate_in_sample_%"] = round(df["is_laundering"].mean() * 100, 1)
     out["fact_check_pass_%"] = round(df["grounded"].mean() * 100, 1)
+    if "consistent" in df:
+        out["consistency_pass_%"] = round(df["consistent"].mean() * 100, 1)
     out["agent_chose_tools_itself_%"] = round((~df["fallback_used"]).mean() * 100, 1)
+    if "agent_tool_calls" in df and df["agent_tool_calls"].sum():
+        out["agent_tool_call_failure_%"] = round(df["agent_tool_errors"].sum()
+                                                 / df["agent_tool_calls"].sum() * 100, 1)
     out["avg_seconds"] = round(df["seconds"].mean(), 1)
     return out
 
 
-def run(dataset="HI-Small", n=20, model=None, tier="High"):
+def run(dataset="HI-Small", n=20, model=None, tier="High", num_gpu=None, num_ctx=None):
     folder = dataset.lower().replace("-", "_")
     labelled = pd.read_csv(Path("outputs") / "alerts" / f"{folder}_alerts.csv")
     sample = sample_alerts(labelled, n, tier)
     labels = dict(zip(sample["alert_id"], sample["is_laundering"]))
 
-    agent = build_default(dataset, model)                    # this copy has NO labels
+    agent = build_default(dataset, model, num_gpu=num_gpu, num_ctx=num_ctx)   # NO labels here
     ok, msg = agent.llm.is_available()
     print(msg)
     if not ok:
@@ -74,15 +81,21 @@ def run(dataset="HI-Small", n=20, model=None, tier="High"):
             continue
         save_result(result, dataset)
         fc = result["fact_check"]
+        cc = result.get("consistency_check", {"consistent": True, "issues": []})
         rows.append({"alert_id": alert_id, "is_laundering": int(labels[alert_id]),
                      "recommendation": result["report"]["recommendation"],
                      "confidence": result["report"]["confidence"],
-                     "grounded": fc["grounded"], "fallback_used": result["fallback_used"],
+                     "grounded": fc["grounded"], "consistent": cc["consistent"],
+                     "contradictions": len(cc["issues"]),
+                     "fallback_used": result["fallback_used"],
+                     "agent_tool_calls": result.get("agent_tool_calls", 0),
+                     "agent_tool_errors": result.get("agent_tool_errors", 0),
                      "tools_used": len(result["tools_used"]), "seconds": result["seconds"]})
         reports.append(result)
         print(f"[{i}/{len(sample)}] {alert_id}: {rows[-1]['recommendation']:<8} "
               f"truth={'laundering' if labels[alert_id] else 'not':<10} "
-              f"fact-check={'ok' if fc['grounded'] else 'ISSUES'}  {result['seconds']}s")
+              f"fact-check={'ok' if fc['grounded'] else 'ISSUES'}  "
+              f"consistency={'ok' if cc['consistent'] else 'ISSUES'}  {result['seconds']}s")
 
     if not rows:
         print("No investigations completed.")
@@ -110,8 +123,12 @@ def main():
     parser.add_argument("--n", type=int, default=20)
     parser.add_argument("--model", default=None)
     parser.add_argument("--tier", default="High", choices=["High", "Medium"])
+    parser.add_argument("--num-gpu", type=int, default=None,
+                        help="Model layers to put on the GPU (99 = all). Default: let Ollama decide.")
+    parser.add_argument("--num-ctx", type=int, default=None,
+                        help="Context size in tokens (default 4096, or AGENT_NUM_CTX if set).")
     args = parser.parse_args()
-    run(args.dataset, args.n, args.model, args.tier)
+    run(args.dataset, args.n, args.model, args.tier, args.num_gpu, args.num_ctx)
 
 
 if __name__ == "__main__":

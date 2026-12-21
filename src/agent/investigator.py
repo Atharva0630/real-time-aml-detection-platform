@@ -1,17 +1,24 @@
 """
 The AML investigation agent.
 
-1. The language model decides which tools to call (up to MAX_STEPS rounds).
+1. Code fetches the alert details; the language model then decides which tools
+   to call (up to MAX_STEPS rounds; garbled calls are repaired where possible).
 2. If it gathers too little evidence on its own, a standard evidence plan is
-   run for it (recorded as `fallback_used`, so this is never hidden).
-3. It writes a structured case report (JSON schema enforced by Ollama).
+   run for it (recorded as `fallback_used`, so this is never hidden). If it
+   skipped the money-loop or pass-through check, code runs them (`auto_checks`).
+3. It writes a structured case report (JSON schema enforced by Ollama), after
+   being reminded of the verdicts the check tools worked out in code.
 4. Every transaction ID, account ID and dollar amount in the report is
    fact-checked against what the tools actually returned.
+5. A consistency check flags claims that contradict the tools' verdicts
+   (for example "no loop" when check_money_loop found one).
 
 The agent never sees ground-truth labels, and a human makes the final decision.
 
 Usage (from the project root, Ollama running):
     python -m src.agent.investigator --alert ALERT-000001
+    python -m src.agent.investigator --alert ALERT-000001 --num-gpu 99   # all layers on the GPU
+    python -m src.agent.investigator --alert ALERT-000001 --num-gpu 99 --num-ctx 8192
 """
 
 import argparse
@@ -20,17 +27,18 @@ import re
 import time
 from pathlib import Path
 
-from src.agent.tools import TOOL_NAMES, TOOL_SCHEMAS
+from src.agent.tools import TOOL_NAMES, TOOL_SCHEMAS, normalize_tool_call
 
 MAX_STEPS = 6
 MIN_TOOLS = 3                     # fewer distinct tools than this -> run the standard plan
+MAX_FAILED_ROUNDS = 2             # stop after this many rounds in a row where every call failed
 RECOMMENDATIONS = ["escalate", "monitor", "close"]
 
 SYSTEM_PROMPT = """You are an anti-money-laundering (AML) investigation assistant helping a human analyst.
 You investigate ONE alert using the tools provided, then write a case report.
 
 How to investigate:
-- First call get_alert_details.
+- You are given the alert details at the start (get_alert_details has already been run).
 - Then look at the sender and the receiver: their recent activity, counterparties, whether money
   flows back between them (check_money_loop), whether the sender received money shortly before
   paying out (check_pass_through), and earlier alerts.
@@ -42,8 +50,10 @@ How to investigate:
 - A high risk score means "worth reviewing", never proof. Do not state that laundering is proven.
 
 Judging the evidence:
-- Pass-through is only strong if the sender received at least about half of the alert amount
-  shortly (within hours) before paying out. A small or old inflow is weak evidence.
+- check_money_loop and check_pass_through return a "verdict" line worked out by code.
+  Trust the verdict: never contradict it or redo its arithmetic.
+- Pass-through is only strong if the sender received at least half of the alert amount
+  and started paying out within 6 hours. A small or slow inflow is weak evidence.
 - A money loop (receiver paid the sender before, or via one intermediary) is strong evidence.
 - Mitigating factors are facts that make laundering LESS likely, for example: many regular
   ONE-WAY payments from the sender to the receiver over a long period (like a salary or rent),
@@ -56,6 +66,16 @@ Judging the evidence:
   weaken your recommendation.
 - Weigh both sides before recommending: escalate (strong patterns), monitor (some signals, unclear),
   close (no meaningful signals beyond the score).
+
+How to call tools:
+- Pass the arguments directly, for example check_money_loop with
+  {"account_a": "<sender ID>", "account_b": "<receiver ID>"}. Never wrap them in
+  "function" or "arguments".
+- Use the real account IDs you were given. Never use placeholders like "...".
+- If a tool returns an error, read it and call the tool again the way it says.
+- While investigating, ONLY call tools. Do not write explanations, summaries or a report
+  yet. When you have enough evidence, reply with just the word DONE. You will be asked
+  for the report afterwards.
 
 Investigate properly: use at least 4 different tools before you stop, and check BOTH the
 sender and the receiver."""
@@ -91,7 +111,29 @@ REPORT_SCHEMA = {
 
 TXN_ID = re.compile(r"\b[A-Z]{2}-[A-Za-z]+-\d{9}\b")
 ACCOUNT_ID = re.compile(r"\b\d{1,6}_[0-9A-F]{6,12}\b")
-MONEY = re.compile(r"\$\s?([0-9][0-9,]*(?:\.\d+)?)")
+# Money written as "$1,120.98", "US$1,120.98", "USD 1,120.98" or "1,120.98 USD"
+_NUM = r"(\d[\d,]*(?:\.\d+)?)"
+MONEY = re.compile(rf"(?:US)?\$\s?{_NUM}|\bUSD\s?{_NUM}|{_NUM}\s?(?:USD|US dollars|dollars)\b", re.I)
+
+# Phrases the consistency check looks for in the report
+LOOP_WORDS = re.compile(r"\b(loop|cycle|round[- ]trip|circular|back and forth|both ways)", re.I)
+NO_LOOP = re.compile(r"\bno (?:money |direct )?loop|\bloop (?:was |is )?not found|\bno evidence of (?:a )?"
+                     r"(?:money )?loop|direct_loop\W+(?:is\W+)?false|\bwithout (?:a |any )?loop", re.I)
+# A pattern titled "No money loop" says the pattern is absent; it does not claim one
+ABSENT_PATTERN = re.compile(r"^\W*(?:no|not|without|absence of|lack of)\b", re.I)
+STRONG_PT = re.compile(r"\bstrong (?:evidence of )?pass[- ]through", re.I)
+WEAK_PT = re.compile(r"\b(?:weak|small|minor) (?:evidence of )?pass[- ]through"
+                     r"|pass[- ]through (?:is|was) (?:only )?weak", re.I)
+MORE_THAN_HOURS = re.compile(r"\b(?:more|longer|over) than (\d+(?:\.\d+)?) hours", re.I)
+WITHIN_HOURS = re.compile(r"\b(?:within|less than|under) (\d+(?:\.\d+)?) hours", re.I)
+INFLOW_WORDS = re.compile(r"inflow|received|receiv|money in|pass[- ]through", re.I)
+NORMAL_CLAIM = re.compile(r"\bnormal\b|\bnot unusual|\btypical\b|\bin line with|\bnothing unusual", re.I)
+ALERT_AMOUNT = re.compile(r"\balert(?:ed)? (?:payment |transaction )?amount\W{0,3}(?:of |is |was )?"
+                          r"(?:US)?\$?\s?(\d[\d,]*(?:\.\d+)?)", re.I)
+
+
+def _to_float(text):
+    return float(text.replace(",", ""))
 
 
 # ---------------------------------------------------------------- fact check
@@ -105,7 +147,7 @@ def fact_check(report, tools, tolerance=0.01):
     cited_ids.discard("")
 
     accounts = set(ACCOUNT_ID.findall(text))
-    amounts = [float(m.replace(",", "")) for m in MONEY.findall(text)]
+    amounts = [_to_float(next(g for g in m if g)) for m in MONEY.findall(text)]
     seen = tools.seen_amounts
 
     def amount_ok(x):
@@ -124,15 +166,120 @@ def fact_check(report, tools, tolerance=0.01):
     }
 
 
+# ---------------------------------------------------------------- consistency check
+def _report_sentences(report):
+    """Every sentence the model wrote, each with the passage it came from."""
+    parts = [str(report.get("summary", ""))]
+    parts += [f"{p.get('pattern', '')}. {p.get('explanation', '')}" for p in report.get("patterns", [])]
+    parts += [str(m) for m in report.get("mitigating_factors", [])]
+    parts += [str(k.get("fact", "")) for k in report.get("key_facts", [])]
+    return [(s, p) for p in parts for s in re.split(r"(?<=[.!?])\s+", p) if s.strip()]
+
+
+def _accounts_meant(sentence, passage, sender, receiver):
+    """Which account a claim is about: sender, receiver, or both when the wording does not say."""
+    for text in (sentence, passage):
+        about_sender = sender in text or re.search(r"\bsender", text, re.I)
+        about_receiver = receiver in text or re.search(r"\breceiver", text, re.I)
+        if about_sender and about_receiver:
+            break
+        if about_sender or about_receiver:
+            return [sender if about_sender else receiver]
+    return [sender, receiver]
+
+
+def consistency_check(report, tools):
+    """
+    Does the report agree with what the check tools found?
+
+    The fact check above only asks "does this ID or amount exist?". This asks "is the
+    claim right?": a report can cite real numbers and still say there is no loop when
+    check_money_loop found one, or call a weak pass-through strong.
+    """
+    a = tools.alert
+    sender, receiver = str(a["from_account_id"]), str(a["to_account_id"])
+    alert_amount = float(a["amount_usd"])
+    sentences = _report_sentences(report)
+    text = " ".join(s for s, _ in sentences)
+    # Pattern titles that claim something was found ("No money loop" is not such a claim)
+    claimed = " ".join(name for name in (str(p.get("pattern", "")) for p in report.get("patterns", []))
+                       if not (ABSENT_PATTERN.search(name) or NO_LOOP.search(name)))
+    rec = report.get("recommendation", "")
+    mitigating = report.get("mitigating_factors", []) or []
+    issues, checks = [], ["alert_amount", "mitigating_factors"]
+
+    for m in mitigating:
+        if NORMAL_CLAIM.search(str(m)):
+            issues.append(f'Unsupported mitigating factor (no tool compares activity with a "normal" '
+                          f'level): "{m}"')
+
+    for m in ALERT_AMOUNT.finditer(text):
+        x = _to_float(m.group(1))
+        if abs(x - alert_amount) > max(1.0, 0.01 * alert_amount):
+            issues.append(f"The report gives the alert amount as ${x:,.2f}, "
+                          f"but it is ${alert_amount:,.2f}.")
+
+    loop = tools.findings["money_loop"].get(tuple(sorted((sender, receiver))))
+    if loop is not None:
+        checks.append("money_loop")
+        if loop["loop"]:
+            if NO_LOOP.search(text):
+                issues.append("The report says there is no money loop, but check_money_loop found one.")
+            elif not LOOP_WORDS.search(claimed):
+                issues.append("check_money_loop found a money loop, but the report lists no loop pattern.")
+        elif LOOP_WORDS.search(claimed):
+            issues.append("The report lists a loop pattern, but check_money_loop found no loop.")
+        if loop["loop"] and any(LOOP_WORDS.search(str(m)) for m in mitigating):
+            issues.append("A mitigating factor mentions the money loop, but a loop is never "
+                          "mitigating under the agent's own rules.")
+
+    # The agent may check both accounts, so each claim is compared with the account it is about.
+    results = tools.findings["pass_through"]
+    pt = results.get(sender) or next(iter(results.values()), None)
+    if pt is not None:
+        checks.append("pass_through")
+        for sentence, passage in sentences:
+            meant = [results[x] for x in _accounts_meant(sentence, passage, sender, receiver)
+                     if x in results] or [pt]
+            strengths = {f["strength"] for f in meant}
+            if "strong" not in strengths and STRONG_PT.search(sentence):
+                issues.append(f"The report calls the pass-through strong, but check_pass_through "
+                              f"rated it {meant[0]['strength']}.")
+            if strengths == {"strong"} and WEAK_PT.search(sentence):
+                issues.append("The report calls the pass-through weak, but check_pass_through rated it strong.")
+            measured = [f["hours_from_first_in_to_first_out"] for f in meant
+                        if f["hours_from_first_in_to_first_out"] is not None]
+            if not measured or not INFLOW_WORDS.search(sentence):
+                continue
+            for m in MORE_THAN_HOURS.finditer(sentence):
+                if max(measured) <= float(m.group(1)):
+                    issues.append(f"The report says more than {m.group(1)} hours, but "
+                                  f"check_pass_through measured {max(measured)} hours.")
+            for m in WITHIN_HOURS.finditer(sentence):
+                if min(measured) > float(m.group(1)):
+                    issues.append(f"The report says within {m.group(1)} hours, but "
+                                  f"check_pass_through measured {min(measured)} hours.")
+
+    strong = [name for name, found in [("a money loop", loop is not None and loop["loop"]),
+                                       ("a strong pass-through", pt is not None and pt["strength"] == "strong")]
+              if found]
+    if strong and rec != "escalate":
+        issues.append(f"The tools found {' and '.join(strong)} (strong evidence under the agent's "
+                      f"own rules), but it recommends {rec.upper() or 'nothing'}.")
+
+    issues = list(dict.fromkeys(issues))                  # the same claim can appear twice
+    return {"consistent": not issues, "issues": issues, "checks_run": checks}
+
+
 # ---------------------------------------------------------------- agent
 class Investigator:
     def __init__(self, llm, tools, max_steps=MAX_STEPS):
         self.llm, self.tools, self.max_steps = llm, tools, max_steps
 
-    def _run_tool(self, name, args, trace, source):
+    def _run_tool(self, name, args, trace, source, repaired=False):
         result = self.tools.call(name, args)
         trace.append({"step": len(trace) + 1, "tool": name, "arguments": args or {},
-                      "source": source, "error": result.get("error")})
+                      "source": source, "error": result.get("error"), "repaired": repaired})
         return result
 
     def standard_plan(self):
@@ -152,26 +299,42 @@ class Investigator:
         started = time.time()
         self.tools.set_alert(alert_id)
         trace = []
+        a = self.tools.alert
+        s, r = str(a["from_account_id"]), str(a["to_account_id"])
+        # The first step is always the same, so code does it and saves a model round.
+        details = self._run_tool("get_alert_details", {}, trace, "prefetch")
         messages = [{"role": "system", "content": SYSTEM_PROMPT},
-                    {"role": "user", "content": f"Investigate alert {alert_id}. "
-                                                "Start by calling get_alert_details."}]
+                    {"role": "user", "content":
+                     f"Investigate alert {alert_id}. The sender is {s} and the receiver is {r}.\n"
+                     "Alert details (get_alert_details):\n"
+                     + json.dumps(details, default=str, separators=(",", ":"))
+                     + "\n\nNow call the tools you need to check both accounts."}]
         if hasattr(self.llm, "call_seconds"):
             self.llm.call_seconds = []
+        if hasattr(self.llm, "call_stats"):
+            self.llm.call_stats = []
 
         # ---- 1. the model chooses tools
+        failed_rounds = 0
         for _ in range(self.max_steps):
             reply = self.llm.chat(messages, tools=TOOL_SCHEMAS)
             calls = reply.get("tool_calls") or []
             if not calls:
                 break
-            messages.append({"role": "assistant", "content": reply.get("content", ""),
-                             "tool_calls": calls})
+            # Only the tool calls are kept: any prose the model wrote alongside them would
+            # just fill the 4,096-token context and push the instructions out.
+            messages.append({"role": "assistant", "content": "", "tool_calls": calls})
+            errors = 0
             for call in calls:
                 fn = call.get("function", {})
-                name, args = fn.get("name", ""), fn.get("arguments", {})
-                result = self._run_tool(name, args, trace, "agent")
+                name, args, repaired = normalize_tool_call(fn.get("name", ""), fn.get("arguments", {}))
+                result = self._run_tool(name, args, trace, "agent", repaired)
+                errors += "error" in result
                 messages.append({"role": "tool", "tool_name": name,
                                  "content": json.dumps(result, default=str, separators=(",", ":"))})
+            failed_rounds = failed_rounds + 1 if errors == len(calls) else 0
+            if failed_rounds >= MAX_FAILED_ROUNDS:        # it is stuck; the standard plan takes over
+                break
 
         # ---- 2. top up with the standard plan if the model gathered too little
         used = {t["tool"] for t in trace if not t["error"]}
@@ -188,8 +351,21 @@ class Investigator:
                              "Additional evidence gathered for you:\n"
                              + json.dumps(evidence, default=str, separators=(",", ":"))})
 
-        # ---- 3. structured report
-        messages.append({"role": "user", "content": FINAL_PROMPT})
+        # ---- 3. make sure the two key checks ran for the alerted pair (cheap, no model call)
+        auto_checks = []
+        if r != s and tuple(sorted((s, r))) not in self.tools.findings["money_loop"]:
+            auto_checks.append(("check_money_loop", {"account_a": s, "account_b": r}))
+        if s not in self.tools.findings["pass_through"]:
+            auto_checks.append(("check_pass_through", {"account_id": s}))
+        for name, args in auto_checks:
+            self._run_tool(name, args, trace, "auto_check")
+
+        # ---- 4. structured report, with the code-computed verdicts restated just before it
+        evidence = "\n".join(f"- {line}" for line in self.tools.evidence_summary())
+        messages.append({"role": "user", "content":
+                         "Evidence summary, worked out by code from the tool results. These are "
+                         "facts: do not contradict them or redo the arithmetic.\n"
+                         f"{evidence}\n\n{FINAL_PROMPT}"})
         report, parse_error = None, None
         for _ in range(2):
             reply = self.llm.chat(messages, format=REPORT_SCHEMA)
@@ -206,22 +382,31 @@ class Investigator:
                       "confidence": "low", "key_facts": [], "error": parse_error}
         if report.get("recommendation") not in RECOMMENDATIONS:
             report["recommendation"] = "monitor"
+        for p in report.get("patterns", []):                  # the model sometimes repeats IDs
+            p["evidence_txn_ids"] = list(dict.fromkeys(map(str, p.get("evidence_txn_ids", []))))
 
         return {
             "alert_id": alert_id,
             "model": getattr(self.llm, "model", "unknown"),
             "report": report,
             "fact_check": fact_check(report, self.tools),
+            "consistency_check": consistency_check(report, self.tools),
+            "evidence_summary": self.tools.evidence_summary(),
             "trace": trace,
             "tools_used": sorted({t["tool"] for t in trace}),
             "fallback_used": fallback_used,
+            "auto_checks": [name for name, _ in auto_checks],
             "seconds": round(time.time() - started, 1),
             "model_call_seconds": list(getattr(self.llm, "call_seconds", [])),
+            "model_call_stats": list(getattr(self.llm, "call_stats", [])),
+            "agent_tool_calls": sum(t["source"] == "agent" for t in trace),
+            "agent_tool_errors": sum(t["source"] == "agent" and bool(t["error"]) for t in trace),
+            "agent_calls_repaired": sum(t["source"] == "agent" and t.get("repaired", False) for t in trace),
         }
 
 
 # ---------------------------------------------------------------- helpers
-def build_default(dataset="HI-Small", model=None, root="."):
+def build_default(dataset="HI-Small", model=None, root=".", num_gpu=None, num_ctx=None):
     """Create an Investigator wired to the project's alerts and feature files."""
     import pandas as pd
 
@@ -235,7 +420,7 @@ def build_default(dataset="HI-Small", model=None, root="."):
               else pd.read_csv(root / "outputs" / "alerts" / f"{folder}_alerts.csv"))
     alerts = alerts.drop(columns=["is_laundering"], errors="ignore")   # agent never sees labels
     tools = InvestigationTools(alerts, parquet_edge_loader(root / "data" / "features" / folder))
-    return Investigator(OllamaClient(model or DEFAULT_MODEL), tools)
+    return Investigator(OllamaClient(model or DEFAULT_MODEL, num_gpu=num_gpu, num_ctx=num_ctx), tools)
 
 
 def save_result(result, dataset="HI-Small", root="."):
@@ -262,15 +447,35 @@ def print_result(result):
         for m in r["mitigating_factors"]:
             print(f"  - {m}")
     print(f"\nTools used: {', '.join(result['tools_used'])}"
-          + ("  (standard plan added)" if result["fallback_used"] else ""))
+          + ("  (standard plan added)" if result["fallback_used"] else "")
+          + (f"  (code also ran: {', '.join(result['auto_checks'])})" if result.get("auto_checks") else ""))
     if result.get("model_call_seconds"):
         print(f"Model calls: {len(result['model_call_seconds'])}, seconds each: "
               f"{result['model_call_seconds']}")
+    stats = [c for c in result.get("model_call_stats", []) if c.get("output_tokens_per_s")]
+    if stats:
+        print("Tokens per call (prompt -> output): "
+              + ", ".join(f"{c['prompt_tokens']}->{c['output_tokens']}" for c in stats))
+        avg = lambda key: round(sum(c[key] or 0 for c in stats) / len(stats), 1)
+        print(f"Average speed: prompt {avg('prompt_tokens_per_s')} tokens/s, "
+              f"output {avg('output_tokens_per_s')} tokens/s")
+        capped = sum(bool(c.get("hit_token_limit")) for c in stats)
+        if capped:
+            print(f"{capped} model call(s) were cut off at the output cap (the model was writing too much)")
+    if result.get("agent_tool_calls"):
+        print(f"Agent tool calls: {result['agent_tool_calls']} "
+              f"({result['agent_tool_errors']} failed, {result['agent_calls_repaired']} repaired)")
     print(f"Fact check: {'PASSED' if fc['grounded'] else 'ISSUES FOUND'} - "
           f"{fc['cited_txn_ids']} transaction IDs and {fc['amounts_checked']} amounts checked")
     for key in ["unknown_txn_ids", "unknown_accounts", "unsupported_amounts"]:
         if fc[key]:
             print(f"  {key}: {fc[key]}")
+    cc = result.get("consistency_check")
+    if cc:
+        print(f"Consistency check: {'PASSED' if cc['consistent'] else 'CONTRADICTIONS FOUND'} - "
+              f"checked {', '.join(cc['checks_run'])}")
+        for issue in cc["issues"]:
+            print(f"  - {issue}")
 
 
 def main():
@@ -278,9 +483,13 @@ def main():
     parser.add_argument("--alert", default="ALERT-000001")
     parser.add_argument("--dataset", default="HI-Small")
     parser.add_argument("--model", default=None)
+    parser.add_argument("--num-gpu", type=int, default=None,
+                        help="Model layers to put on the GPU (99 = all). Default: let Ollama decide.")
+    parser.add_argument("--num-ctx", type=int, default=None,
+                        help="Context size in tokens (default 8192, or AGENT_NUM_CTX if set).")
     args = parser.parse_args()
 
-    agent = build_default(args.dataset, args.model)
+    agent = build_default(args.dataset, args.model, num_gpu=args.num_gpu, num_ctx=args.num_ctx)
     ok, msg = agent.llm.is_available()
     print(msg)
     if not ok:
