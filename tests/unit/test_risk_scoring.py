@@ -58,6 +58,13 @@ def test_tier_report_counts():
     assert r.loc["Low", "cumulative_recall_%"] == pytest.approx(100, abs=0.1)
 
 
+def test_cumulative_recall_comes_from_counts_not_rounded_shares():
+    # the real test-period counts: 42.4 + 33.4 + 24.3 adds up to 100.1
+    tiers = ["High"] * 405 + ["Medium"] * 319 + ["Low"] * 232
+    r = rs.tier_report(tiers, [1] * 956).set_index("tier")["cumulative_recall_%"]
+    assert r.tolist() == [42.4, 75.7, 100.0]
+
+
 class FakeModel:
     """Stand-in for XGBoost: a smooth score from two features (no ties)."""
     def predict_proba(self, X):

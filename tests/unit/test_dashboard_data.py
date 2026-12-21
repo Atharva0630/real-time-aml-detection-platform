@@ -209,3 +209,23 @@ def test_chart_specs_are_json_serialisable():
     for spec in specs:
         json.dumps(spec)                     # must not raise
         assert "layer" in spec or "mark" in spec
+
+
+def test_top_reasons_use_a_name_for_the_whole_group():
+    # one alert's own wording ("9.5 days since...") must not label thousands of alerts
+    a = pd.DataFrame({"alert_id": ["A", "B"], "reason_1": ["9.5 days since...", "2 min since..."],
+                      "reason_1_feature": ["sender_minutes_since_prev_out"] * 2})
+    t = d.top_reasons(a)
+    assert t.loc[0, "label"] == "Time since the sender's previous payment" and t.loc[0, "alerts"] == 2
+
+
+def test_case_database_is_closed_after_use(tmp_path):
+    import sqlite3
+    from app import cases
+    db = tmp_path / "cases.sqlite"
+    cases.save_case(db, "ALERT-000001", "In review", "me", "note")
+    with cases._connect(db) as conn:
+        pass
+    with pytest.raises(sqlite3.ProgrammingError):          # closed, so Windows can move the file
+        conn.execute("SELECT 1")
+    assert cases.load_cases(db).loc[0, "note"] == "note"

@@ -127,9 +127,8 @@ def page_overview():
         chart(charts.tier_by_format(d.alerts_by_format(alerts)))
     with right:
         st.subheader("Most common top reason")
-        reasons = d.top_reasons(alerts).rename(columns={"example": "reason_text"})
+        reasons = d.top_reasons(alerts)
         if not reasons.empty:
-            reasons["label"] = reasons["reason_text"].str.slice(0, 48)
             chart(charts.horizontal_bars(reasons, "label", "alerts", title="Alerts"))
 
     st.subheader("Case status")
@@ -441,13 +440,13 @@ dataset (HI-Small, 5.1M transactions).
 |---|---|
 | Ingestion | Raw CSV validated row by row → Parquet; invalid rows quarantined |
 | Features | 28 leakage-safe features from strictly earlier transactions: history, fan-in/out, pass-through, cycles |
-| Model | XGBoost; thresholds chosen on a separate validation period; test used once |
+| Model | XGBoost; thresholds chosen on a separate validation period; the test period only reports results |
 | Explanations | Exact SHAP values → plain-English reason codes per alert |
 | Scoring | 0–100 risk score, High / Medium / Low tiers, calibrated probability |
 | This dashboard | Presentation layer + case management (SQLite) |
 
 **Architecture.** The dashboard reads pipeline outputs through one data-access module and
-stores investigators' decisions separately. When streaming (Kafka + Spark) is added, the
+stores investigators' decisions separately. When streaming (Kafka) is added, the
 scorer will write alerts to a store and only the data-access module changes.
 
 **Limitations**

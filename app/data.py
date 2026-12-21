@@ -14,6 +14,8 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from src.explain.labels import group_label
+
 TIER_ORDER = ["High", "Medium", "Low"]
 EDGE_COLUMNS = ["txn_id", "timestamp", "from_account_id", "to_account_id",
                 "amount_usd", "payment_format", "is_laundering"]
@@ -173,12 +175,13 @@ def alerts_by_format(alerts):
 
 
 def top_reasons(alerts, n=8):
-    """Most common top reason, by feature group, with an example wording."""
+    """Most common top reason, by feature group, with a name for the whole group."""
     if "reason_1_feature" not in alerts:
-        return pd.DataFrame(columns=["reason", "alerts"])
-    counts = alerts.groupby("reason_1_feature").agg(
-        alerts=("alert_id", "size"), example=("reason_1", "first"))
-    return counts.sort_values("alerts", ascending=False).head(n).reset_index()
+        return pd.DataFrame(columns=["reason_1_feature", "alerts", "label"])
+    counts = alerts.groupby("reason_1_feature").agg(alerts=("alert_id", "size"))
+    counts = counts.sort_values("alerts", ascending=False).head(n).reset_index()
+    counts["label"] = counts["reason_1_feature"].map(group_label)
+    return counts
 
 
 # ---------------------------------------------------------------- investigation

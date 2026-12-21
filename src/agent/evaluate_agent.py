@@ -88,7 +88,8 @@ def eval_row(result, label):
             "confidence": result["report"].get("confidence"),
             "grounded": fc["grounded"], "consistent": cc["consistent"],
             "contradictions": len(cc["issues"]),
-            "matches_code_rule": result["report"].get("recommendation") == code_rule(result),
+            "matches_code_rule": (result["report"]["recommendation"] == code_rule(result)
+                                  if result["report"].get("recommendation") else None),
             "fallback_used": result["fallback_used"],
             "agent_tool_calls": result.get("agent_tool_calls", 0),
             "agent_tool_errors": result.get("agent_tool_errors", 0),

@@ -6,6 +6,7 @@ decisions survive restarts. SQLite is part of Python's standard library.
 """
 
 import sqlite3
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 
@@ -15,7 +16,18 @@ STATUSES = ["New", "In review", "Escalated", "Closed - false positive", "Closed 
 OPEN_STATUSES = ["New", "In review", "Escalated"]
 
 
+@contextmanager
 def _connect(db_path):
+    """Open the database, save the changes on success, and always close it again."""
+    conn = _open(db_path)
+    try:
+        with conn:                 # commits, or rolls back on an error (it does not close)
+            yield conn
+    finally:
+        conn.close()
+
+
+def _open(db_path):
     Path(db_path).parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(db_path)
     conn.execute("""

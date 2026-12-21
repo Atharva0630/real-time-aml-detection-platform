@@ -7,8 +7,8 @@ Train and compare the first supervised AML models on the Phase 3 features.
 Each model is trained twice: with all features, and without payment_format
 (to measure how much the models rely on the ACH shortcut in the synthetic data).
 
-The decision threshold is chosen on the VALIDATION set (best F1).
-The TEST set is only used once, for the final numbers.
+Early stopping and the decision threshold (best F1) use the VALIDATION set.
+The TEST set is only used to report results, never to choose a setting.
 
 Usage (from the project root):
     python -m src.models.supervised.train_baselines --dataset HI-Small

@@ -561,6 +561,7 @@ def test_evaluation_works_without_recommendations():
     assert not any("escalate" in k or "rule" in k for k in out)
     assert out["fact_check_pass_%"] == 100 and out["consistency_pass_%"] == 0
     assert out["agent_tool_call_failure_%"] == 25
+    assert row["matches_code_rule"] is None                    # nothing to compare, so left blank
     assert file_prefix("HI-Small", 42) == "hi_small" and file_prefix("HI-Small", 7) == "hi_small_seed7"
 
 

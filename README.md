@@ -10,7 +10,7 @@ Explainable anti-money-laundering (AML) detection on IBM's synthetic AML transac
 
 ## Results
 
-Test period: 9-10 September 2022, **862,792 transactions, 956 laundering (0.11%)**. Thresholds and tier cut-offs were chosen on the validation period; the test period was used once.
+Test period: 9-10 September 2022, **862,792 transactions, 956 laundering (0.11%)**. Thresholds and tier cut-offs were chosen on the validation period. The test period only reports results; it was scored twice, before and after the pattern features were added, and both results are shown below.
 
 | Model | Features | PR-AUC | ROC-AUC | Recall in top 1% of scores |
 |---|---|---:|---:|---:|
@@ -26,7 +26,7 @@ A random model scores a PR-AUC equal to the laundering rate (about 0.001), so XG
 | Tier | Transactions | Precision | Laundering caught | Cumulative recall |
 |---|---:|---:|---:|---:|
 | High (top 0.1%) | 931 (0.11%) | 43.5% | 405 | 42.4% |
-| Medium (next 0.9%) | 8,665 (1.00%) | 3.7% | 319 | 75.8% |
+| Medium (next 0.9%) | 8,665 (1.00%) | 3.7% | 319 | 75.7% |
 | Low | 853,196 (98.89%) | 0.03% | 232 | 100% |
 
 **Findings**
@@ -158,7 +158,7 @@ Install dependencies and place the data:
 pip install -r requirements.txt
 ```
 
-Put `HI-Small_Trans.csv` in `data/raw/ibm_aml/` (the path is set in `config/config.yaml`).
+Put `HI-Small_Trans.csv` in `data/raw/ibm_aml/`.
 
 ### Run the pipeline
 
@@ -196,10 +196,10 @@ Unit tests cover ingestion, features, model training, reason codes, risk scoring
 ```text
 real-time-aml-detection-platform/
 ├── app/                  Streamlit dashboard (pages, charts, case storage, theme)
-├── config/               config.yaml (data paths, ingestion settings)
+├── config/               config.yaml (not read by the code yet)
 ├── notebooks/
 │   ├── 01_data_understanding.ipynb
-│   ├── 02_ml_model_development.ipynb
+│   ├── 02_ml_model_development.ipynb  first trial on generated data, not AML data
 │   ├── 03_data_validation.ipynb     data checks and split decision
 │   └── 04_baseline_results.ipynb    results and findings
 ├── outputs/

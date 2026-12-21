@@ -106,7 +106,8 @@ def tier_report(tiers, labels):
             "share_of_all_laundering_%": round(pos / total_pos * 100, 1),
         })
     report = pd.DataFrame(rows)
-    report["cumulative_recall_%"] = report["share_of_all_laundering_%"].cumsum().round(1)
+    # from the counts, not from the rounded shares (those can add up to 100.1)
+    report["cumulative_recall_%"] = (report["laundering"].cumsum() / total_pos * 100).round(1)
     return report
 
 
