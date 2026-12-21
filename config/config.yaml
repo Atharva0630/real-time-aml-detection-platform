@@ -1,6 +1,7 @@
-data:
-  raw_dir: data/raw/ibm_aml
-  processed_dir: data/processed
-  quarantine_dir: data/quarantine
-ingestion:
-  chunksize: 500000
+# Read by src/config.py. The batch pipeline does not use this file.
+kafka:
+  bootstrap_servers: 127.0.0.1:9092
+  topics:
+    # One partition on purpose: Kafka keeps messages in order only within a partition,
+    # and the sender and receiver history needs every payment in time order.
+    transactions: aml.transactions

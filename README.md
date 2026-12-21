@@ -4,7 +4,7 @@
 
 Explainable anti-money-laundering (AML) detection on IBM's synthetic AML transactions dataset (HI-Small, 5.08 million transactions). The pipeline ingests and validates raw transactions, builds leakage-safe behavioural features, scores every transaction with XGBoost, explains each alert with SHAP reason codes, turns scores into a 0-100 risk score with High/Medium/Low tiers, and serves the alerts in a Streamlit investigation dashboard with case management.
 
-> **Status (December 2026):** the batch pipeline, risk scoring and dashboard work end to end on HI-Small. An AI investigation assistant is experimental. Streaming (Kafka), orchestration (Airflow) and Docker are planned and not built yet; see [Roadmap](#roadmap).
+> **Status (December 2026):** the batch pipeline, risk scoring and dashboard work end to end on HI-Small. An AI investigation assistant is experimental. Kafka streaming is in progress: payments can be replayed into a topic and the live features match the batch features, but live scoring is not built yet. Orchestration (Airflow) and a Docker image for the dashboard are planned; see [Roadmap](#roadmap).
 >
 > This is an educational prototype on synthetic data, not a certified AML compliance system.
 
@@ -183,6 +183,28 @@ python -m src.agent.evaluate_agent --recheck --rule-check  # re-score and test t
 
 On a 4 GB GPU, add `--num-gpu 99` (or set the environment variable `AGENT_NUM_GPU=99`) so the whole model runs on the GPU; otherwise Ollama may leave part of it on the CPU.
 
+### Streaming (in progress)
+
+Needs [Docker Desktop](https://docs.docker.com/desktop/setup/install/windows-install/). Start Kafka and create the topic:
+
+```bash
+docker compose up -d --wait
+docker exec aml-kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --create --if-not-exists --topic aml.transactions --partitions 1
+```
+
+Check that the live features match the batch features (no Kafka needed), then replay payments from the test period:
+
+```bash
+python -m src.streaming.check_features
+python -m src.producers.replay_producer --limit 1000
+```
+
+- **Same features live and in batch.** `src/streaming/online_features.py` computes the 28 features one payment at a time. A payment only counts as history once the clock has moved past its minute, which is the batch rule.
+- **One partition.** Kafka keeps order only within a partition, and the sender and receiver history needs every payment in time order. More partitions would need a shared store for the account history.
+- **No labels on the topic.** `is_laundering` is never sent.
+
+To start clean: `docker compose down`, then the two commands above.
+
 ### Tests
 
 ```bash
@@ -196,7 +218,7 @@ Unit tests cover ingestion, features, model training, reason codes, risk scoring
 ```text
 real-time-aml-detection-platform/
 ├── app/                  Streamlit dashboard (pages, charts, case storage, theme)
-├── config/               config.yaml (not read by the code yet)
+├── config/               config.yaml (Kafka address and topic names)
 ├── notebooks/
 │   ├── 01_data_understanding.ipynb
 │   ├── 02_ml_model_development.ipynb  first trial on generated data, not AML data
@@ -215,9 +237,13 @@ real-time-aml-detection-platform/
 │   ├── explain/          SHAP reason codes
 │   ├── scoring/          risk score, tiers, alerts
 │   ├── agent/            experimental AI investigation assistant
-│   └── graph/, streaming/, producers/, schema/   placeholders for planned work
+│   ├── schema/           Kafka message format and validation
+│   ├── producers/        replays past payments into Kafka
+│   ├── streaming/        live features and the live-vs-batch check
+│   └── graph/            placeholder
 ├── tests/unit/           pytest unit tests
 ├── airflow/dags/         placeholder for planned orchestration
+├── docker-compose.yml    single Kafka broker for local use
 ├── requirements.txt
 └── run_dashboard.bat     Windows launcher for the dashboard
 ```
@@ -238,7 +264,7 @@ Raw data, Parquet files, trained models, case databases and AI reports are git-i
 - [x] AI investigation assistant: evaluated on 2 x 20 alerts (useful for summaries, not for decisions)
 - [x] Checked whether graph features could catch non-ACH laundering (unlikely, see Findings)
 - [ ] Anomaly detection (Isolation Forest)
-- [ ] Streaming ingestion with Apache Kafka
+- [ ] Streaming with Apache Kafka: replay producer and live features done; live scoring and live alerts next
 - [ ] Orchestration with Apache Airflow
 - [ ] Docker image for the dashboard
 - [ ] Run on the HI-Large dataset
