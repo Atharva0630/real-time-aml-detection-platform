@@ -91,6 +91,9 @@ class FakeConsumer:
         self.clock[0] += 1
         return {"p0": self.batches.pop(0)} if self.batches else {}
 
+    def highwater(self, partition):
+        return 601
+
 
 def test_consume_saves_alerts_and_stops_when_idle(tmp_path):
     payments = in_time_order(random_payments(n=600, seed=4))
@@ -101,6 +104,7 @@ def test_consume_saves_alerts_and_stops_when_idle(tmp_path):
     consumer = FakeConsumer([records[:250], records[250:]], clock)
     stats = consume(consumer, "p0", scorer, store, stop_when_idle=10, clock=lambda: clock[0])
     assert stats["scored"] == 600 and stats["running"] is False
+    assert stats["waiting"] == 0 and stats["per_second"] == 0     # quiet at the end
     saved = read_alerts(path)                                     # readable while the writer is open
     store.close()
     assert len(saved) == stats["high"] + stats["medium"] > 0

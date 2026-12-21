@@ -4,7 +4,7 @@
 
 Explainable anti-money-laundering (AML) detection on IBM's synthetic AML transactions dataset (HI-Small, 5.08 million transactions). The pipeline ingests and validates raw transactions, builds leakage-safe behavioural features, scores every transaction with XGBoost, explains each alert with SHAP reason codes, turns scores into a 0-100 risk score with High/Medium/Low tiers, and serves the alerts in a Streamlit investigation dashboard with case management.
 
-> **Status (December 2026):** the batch pipeline, risk scoring and dashboard work end to end on HI-Small. An AI investigation assistant is experimental. Kafka streaming works from the command line: payments are replayed into a topic and scored as they arrive. A live view in the dashboard is next. Orchestration (Airflow) and a Docker image for the dashboard are planned; see [Roadmap](#roadmap).
+> **Status (December 2026):** the batch pipeline, risk scoring and dashboard work end to end on HI-Small. The same model also scores payments live from Kafka and raises the same alerts. An AI investigation assistant is experimental. Orchestration (Airflow) and a Docker image for the dashboard are planned; see [Roadmap](#roadmap).
 >
 > This is an educational prototype on synthetic data, not a certified AML compliance system.
 
@@ -116,14 +116,13 @@ flowchart LR
 Run `streamlit run app/dashboard.py` (or double-click `run_dashboard.bat` on Windows). It opens straight after cloning, using the alert and metric files already in `outputs/`; the account-level views need the feature files from pipeline step 2.
 
 - **Overview:** transactions scored, alert counts by tier, open cases, alerts over time, alerts by payment format and the most common reasons.
+- **Live monitor:** payments scored from Kafka as they arrive, with speed, delay and the newest alerts.
 - **Alert queue:** highest risk first, filtered by tier, case status, payment format, minimum risk score, date range and account ID.
 - **Investigation:** per alert, tabs for *Why flagged* (SHAP reasons), *Account network*, *Sender timeline*, *AI investigation* and *Case*.
 - **Case management:** status (New, In review, Escalated, Closed - false positive, Closed - reported), assignee and notes, stored in SQLite.
 - **Model performance:** laundering caught against review budget, calibration and global SHAP importance.
 
-<!-- Add a screenshot: save it as docs/dashboard.png, then remove the comment markers around the next line.
-![Dashboard](docs/dashboard.png)
--->
+![Live monitor: payments scored from Kafka as they arrive](docs/live_monitor.png)
 
 ## Getting started
 
@@ -183,7 +182,25 @@ python -m src.agent.evaluate_agent --recheck --rule-check  # re-score and test t
 
 On a 4 GB GPU, add `--num-gpu 99` (or set the environment variable `AGENT_NUM_GPU=99`) so the whole model runs on the GPU; otherwise Ollama may leave part of it on the CPU.
 
-### Streaming (in progress)
+### Streaming with Kafka
+
+```mermaid
+flowchart LR
+    A[Replay producer<br/>test period, no labels] --> B[(Kafka topic<br/>aml.transactions)]
+    B --> C[Live scorer<br/>28 features, XGBoost,<br/>risk tier, SHAP reasons]
+    C --> D[(SQLite<br/>outputs/live)]
+    D --> E[Dashboard<br/>Live monitor]
+```
+
+Replaying the whole test period through Kafka gave exactly the batch results:
+
+| Check | Result |
+|---|---|
+| Live feature values compared with batch | 24,158,176 compared, 0 different |
+| Payments scored live | 862,792 |
+| Alerts, live and batch | 9,596 and 9,596: same payments, scores, tiers and top reasons |
+| Scoring speed on a laptop | about 6,600 payments per second |
+| Typical delay from Kafka to a finished score | 145 ms, with about 4,350 payments arriving per second |
 
 Needs [Docker Desktop](https://docs.docker.com/desktop/setup/install/windows-install/). Start Kafka and create the topic:
 
@@ -192,14 +209,15 @@ docker compose up -d --wait
 docker exec aml-kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --create --if-not-exists --topic aml.transactions --partitions 1
 ```
 
-Start the scorer in one terminal and the replay in a second one:
+Then use three terminals:
 
 ```bash
-python -m src.streaming.stream_scorer                   # terminal 1: runs until Ctrl+C
-python -m src.producers.replay_producer --speed 600     # terminal 2: 10 minutes of payments per second
+python -m src.streaming.stream_scorer                   # 1: wait for "Ready", runs until Ctrl+C
+streamlit run app/dashboard.py                          # 2: open the Live monitor page
+python -m src.producers.replay_producer --speed 600     # 3: 10 minutes of payments per second
 ```
 
-Alerts are saved to `outputs/live/`. Two checks compare streaming with the batch pipeline:
+The Live monitor page refreshes every 2 seconds. "Alerts from" in the sidebar switches the alert queue and the investigation pages between batch and live alerts. Two checks compare streaming with the batch pipeline:
 
 ```bash
 python -m src.streaming.check_features    # every live feature value, no Kafka needed
@@ -211,7 +229,7 @@ python -m src.streaming.check_alerts      # every live alert, after stream_score
 - **No labels on the topic.** `is_laundering` is never sent.
 - **Safe to restart.** The scorer re-reads the topic from its first message and rebuilds its results, so a restart gives the same alerts. Payments sent twice count once. Late or invalid messages are kept in a separate table with the reason.
 
-To start clean: `docker compose down`, then the two commands above.
+To replay from the beginning, empty the topic first: `docker compose down`, then start Kafka and create the topic again.
 
 ### Tests
 
@@ -272,7 +290,7 @@ Raw data, Parquet files, trained models, case databases and AI reports are git-i
 - [x] AI investigation assistant: evaluated on 2 x 20 alerts (useful for summaries, not for decisions)
 - [x] Checked whether graph features could catch non-ACH laundering (unlikely, see Findings)
 - [ ] Anomaly detection (Isolation Forest)
-- [ ] Streaming with Apache Kafka: replay, live features and live scoring done; live dashboard view next
+- [x] Streaming with Apache Kafka: replay, live features, live scoring and a live dashboard view
 - [ ] Orchestration with Apache Airflow
 - [ ] Docker image for the dashboard
 - [ ] Run on the HI-Large dataset

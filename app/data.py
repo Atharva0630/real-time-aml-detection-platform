@@ -2,19 +2,20 @@
 Data access for the dashboard.
 
 All reading of pipeline outputs goes through this module, so the dashboard never
-needs to know where data lives. Today the "store" is files written by the batch
-pipeline; when streaming is added, only this module needs to change (for example
-to read alerts from a database the streaming scorer writes to).
+needs to know where data lives. Alerts come from one of two places: the files written
+by the batch pipeline, or the SQLite file that the live scorer keeps up to date.
 
 Kept free of Streamlit so it can be unit-tested.
 """
 
+from datetime import datetime
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
 from src.explain.labels import group_label
+from src.streaming.live_store import live_path, read_alerts, read_stats
 
 TIER_ORDER = ["High", "Medium", "Low"]
 EDGE_COLUMNS = ["txn_id", "timestamp", "from_account_id", "to_account_id",
@@ -37,6 +38,8 @@ def output_paths(dataset="HI-Small", root="."):
         "shap_global": out / "metrics" / f"{folder}_shap_global.csv",
         "shap_figure": out / "figures" / f"{folder}_shap_global.png",
         "cases_db": out / "cases" / f"{folder}_cases.sqlite",
+        "live_db": live_path(dataset, root),
+        "live_cases_db": out / "cases" / f"{folder}_live_cases.sqlite",
         "features_dir": root / "data" / "features" / folder,
     }
 
@@ -64,6 +67,46 @@ def load_alerts(paths):
         if col in alerts:
             alerts[col] = alerts[col].astype(str)
     return alerts.sort_values("risk_score", ascending=False).reset_index(drop=True)
+
+
+# ---------------------------------------------------------------- live stream
+def load_live_alerts(paths):
+    """Alerts found by the live scorer, in the same shape as load_alerts. None if it never ran."""
+    alerts = read_alerts(paths["live_db"])
+    return None if alerts is None else alerts.reset_index(drop=True)
+
+
+def load_live_stats(paths):
+    return read_stats(paths["live_db"])
+
+
+def live_status(stats, now=None, stale_after=20):
+    """(status, note) for the live scorer, from the statistics it saves every few seconds."""
+    if not stats:
+        return "Not started", "start the scorer to see alerts here"
+    if not stats.get("running"):
+        return "Stopped", "showing the results of the last run"
+    quiet = ((now or datetime.now()) - datetime.fromisoformat(stats["updated_at"])).total_seconds()
+    if quiet > stale_after:
+        return "No response", f"last update {quiet:,.0f} seconds ago"
+    if (stats.get("waiting") or 0) > 5000:
+        return "Catching up", f"{stats['waiting']:,} payments waiting"
+    return "Running", "waiting for payments" if not stats.get("per_second") else "up to date"
+
+
+def format_delay(milliseconds):
+    if milliseconds is None:
+        return "–"
+    if milliseconds < 1000:
+        return f"{milliseconds:,.0f} ms"
+    seconds = milliseconds / 1000
+    return f"{seconds:,.1f} s" if seconds < 120 else f"{seconds / 60:,.0f} min"
+
+
+def newest_alerts(alerts, n=15, high_only=False):
+    """The most recent payments that raised an alert, newest first."""
+    rows = alerts[alerts["risk_tier"] == "High"] if high_only else alerts
+    return rows.sort_values(["timestamp", "txn_id"], ascending=False, kind="stable").head(n)
 
 
 def load_account_edges(features_dir, accounts, splits=("train", "val", "test")):
@@ -139,9 +182,10 @@ def related_alerts(alerts, alert):
 
 
 # ---------------------------------------------------------------- overview
-def overview_kpis(alerts, scored=None):
-    """Headline numbers for the overview page."""
-    total = len(scored) if scored is not None else None
+def overview_kpis(alerts, scored=None, total=None):
+    """Headline numbers for the overview page. `total` = payments scored, if already known."""
+    if total is None and scored is not None:
+        total = len(scored)
     return {
         "transactions_scored": total,
         "alerts": len(alerts),

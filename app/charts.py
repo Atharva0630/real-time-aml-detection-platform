@@ -7,8 +7,8 @@ Every chart has tooltips; tier colours always come with a legend/label.
 
 from app.theme import NEUTRAL, SERIES, TIER_COLOR
 
-TIER_SCALE = {"domain": ["High", "Medium", "Low"],
-              "range": [TIER_COLOR["High"], TIER_COLOR["Medium"], TIER_COLOR["Low"]]}
+# Alerts are only ever High or Medium, so Low would be an unused legend entry
+TIER_SCALE = {"domain": ["High", "Medium"], "range": [TIER_COLOR["High"], TIER_COLOR["Medium"]]}
 AXIS = {"grid": True, "gridOpacity": 0.35, "domain": False, "tickSize": 0,
         "labelPadding": 6, "titlePadding": 10}
 
@@ -30,7 +30,8 @@ def alerts_over_time(per_hour):
         "mark": {"type": "bar", "cornerRadiusTopLeft": 2, "cornerRadiusTopRight": 2,
                  "stroke": "white", "strokeWidth": 0.5},
         "encoding": {
-            "x": {"field": "hour", "type": "temporal", "title": None,
+            # the time unit makes each bar one hour wide; without it bars are thin lines
+            "x": {"field": "hour", "type": "temporal", "timeUnit": "yearmonthdatehours", "title": None,
                   "axis": {**AXIS, "grid": False, "format": "%d %b %H:%M"}},
             "y": {"field": "alerts", "type": "quantitative", "title": "Alerts", "axis": AXIS},
             "color": {"field": "risk_tier", "type": "nominal", "title": "Tier",

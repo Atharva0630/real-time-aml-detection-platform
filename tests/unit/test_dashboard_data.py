@@ -229,3 +229,45 @@ def test_case_database_is_closed_after_use(tmp_path):
     with pytest.raises(sqlite3.ProgrammingError):          # closed, so Windows can move the file
         conn.execute("SELECT 1")
     assert cases.load_cases(db).loc[0, "note"] == "note"
+
+
+# ---------------------------------------------------------------- live stream
+def test_live_status():
+    from datetime import datetime
+    now = datetime(2026, 1, 1, 12, 0, 0)
+    stats = {"running": True, "updated_at": "2026-01-01T11:59:58", "waiting": 0, "per_second": 900}
+    assert d.live_status({})[0] == "Not started"
+    assert d.live_status(stats, now)[0] == "Running"
+    assert d.live_status({**stats, "waiting": 80_000}, now) == ("Catching up", "80,000 payments waiting")
+    assert d.live_status({**stats, "updated_at": "2026-01-01T11:50:00"}, now)[0] == "No response"
+    assert d.live_status({**stats, "running": False}, now)[0] == "Stopped"
+
+
+def test_format_delay():
+    assert [d.format_delay(x) for x in (None, 45.4, 2500, 600_000)] == ["–", "45 ms", "2.5 s", "10 min"]
+
+
+def test_newest_alerts():
+    a = pd.DataFrame({"alert_id": ["A", "B", "C"], "txn_id": ["1", "2", "3"], "risk_tier": ["High", "Medium", "High"],
+                      "timestamp": pd.to_datetime(["2022-09-09 01:00", "2022-09-09 03:00", "2022-09-09 02:00"])})
+    assert d.newest_alerts(a)["alert_id"].tolist() == ["B", "C", "A"]
+    assert d.newest_alerts(a, n=1, high_only=True)["alert_id"].tolist() == ["C"]
+
+
+def test_live_and_batch_use_different_files():
+    paths = d.output_paths("HI-Small", "x")
+    assert paths["cases_db"] != paths["live_cases_db"]
+    assert d.load_live_alerts(d.output_paths("HI-Small", "does-not-exist")) is None
+
+
+def test_overview_kpis_with_a_known_total():
+    k = d.overview_kpis(sample_alerts(), total=1000)
+    assert k["transactions_scored"] == 1000 and k["share_flagged_%"] == round(len(sample_alerts()) / 10, 2)
+
+
+def test_alert_chart_has_hour_wide_bars_and_no_unused_tier():
+    from app import charts
+    spec = charts.alerts_over_time(pd.DataFrame({"hour": pd.to_datetime(["2022-09-09 01:00"]),
+                                                 "risk_tier": ["High"], "alerts": [3]}))
+    assert spec["encoding"]["x"]["timeUnit"] == "yearmonthdatehours"
+    assert spec["encoding"]["color"]["scale"]["domain"] == ["High", "Medium"]

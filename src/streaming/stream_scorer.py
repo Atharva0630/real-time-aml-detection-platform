@@ -129,6 +129,7 @@ def consume(consumer, partition, scorer, store, stop_when_idle=None, clock=time.
     """Read, score and save until stopped. Returns the final statistics."""
     began = clock()
     last_message = last_report = last_compact = last_save = began
+    rate_from, rate_count = began, scorer.stats["scored"]
     delays = []
     try:
         while True:
@@ -140,14 +141,21 @@ def consume(consumer, partition, scorer, store, stop_when_idle=None, clock=time.
                 now = clock()
                 # how long each payment waited, from Kafka receiving it to its alert being ready
                 delays = (delays + [now * 1000 - r.timestamp for r in records])[-5000:]
+                newest = consumer.highwater(partition)              # the offset after the last message
                 scorer.stats.update(
-                    offset=records[-1].offset, delay_ms_median=round(float(np.median(delays)), 1),
+                    offset=records[-1].offset,
+                    waiting=max(0, newest - records[-1].offset - 1) if newest else 0,
+                    delay_ms_median=round(float(np.median(delays)), 1),
                     delay_ms_p95=round(float(np.percentile(delays, 95)), 1), running=True)
                 store.save(alerts, rejected, scorer.stats)
                 last_save = now
             elif now - last_save > 5:
+                scorer.stats.update(running=True, waiting=0, per_second=0)
                 store.save([], [], scorer.stats)                    # shows that it is still alive
                 last_save = now
+            if now - rate_from >= 2:
+                scorer.stats["per_second"] = round((scorer.stats["scored"] - rate_count) / (now - rate_from))
+                rate_from, rate_count = now, scorer.stats["scored"]
             if now - last_compact > 60:
                 scorer.engine.compact()
                 last_compact = now
@@ -159,7 +167,7 @@ def consume(consumer, partition, scorer, store, stop_when_idle=None, clock=time.
                 break
     except KeyboardInterrupt:
         print("\nStopping...")
-    scorer.stats["running"] = False
+    scorer.stats.update(running=False, per_second=0)
     store.save([], [], scorer.stats)
     return scorer.stats
 
@@ -188,6 +196,7 @@ def main():
         consumer.assign([partition])
         consumer.seek_to_beginning(partition)
         store.clear()
+        store.save([], [], {**scorer.stats, "running": True})
         waiting = consumer.end_offsets([partition])[partition]
         print(f"Ready. {waiting:,} payments are waiting on {topic}. Press Ctrl+C to stop.")
         began = time.time()

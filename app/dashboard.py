@@ -25,7 +25,8 @@ from app.cases import (  # noqa: E402
 )
 
 DATASET = "HI-Small"
-PAGES = ["Overview", "Alert queue", "Investigation", "Model performance", "About"]
+BATCH, LIVE = "Batch pipeline", "Live stream"
+PAGES = ["Overview", "Live monitor", "Alert queue", "Investigation", "Model performance", "About"]
 
 st.set_page_config(page_title="AML Monitoring", page_icon="🛡️", layout="wide",
                    initial_sidebar_state="expanded")
@@ -66,25 +67,27 @@ if out["alerts"] is None:
              "`python -m src.scoring.risk_scoring --dataset HI-Small`")
     st.stop()
 
-alerts = out["alerts"]
-alerts = apply_cases(alerts, load_cases(paths["cases_db"]))
-
 
 # ---------------------------------------------------------------- navigation
-def go_to(page, alert_id=None):
+def go_to(page, alert_id=None, source=None):
     st.session_state["page"] = page
     if alert_id:
         st.session_state["alert_id"] = alert_id
+    if source:
+        st.session_state["source"] = source
 
 
-if "page" not in st.session_state:
-    st.session_state["page"] = PAGES[0]
+st.session_state.setdefault("page", PAGES[0])
+st.session_state.setdefault("source", BATCH)
 
 with st.sidebar:
     st.markdown("### 🛡️ AML Monitoring")
     st.caption("Explainable detection & investigation")
     page = st.radio("Navigate", PAGES, key="page", label_visibility="collapsed")
     st.divider()
+    source = st.radio("Alerts from", [BATCH, LIVE], key="source",
+                      help="Which alerts the overview, the queue and the investigation pages show. "
+                           "Decisions are saved separately for each.")
     evaluation_mode = st.toggle(
         "Evaluation mode", value=False,
         help="Shows the true labels from the synthetic dataset. Real investigators would not "
@@ -93,6 +96,13 @@ with st.sidebar:
         from src.agent.llm import DEFAULT_MODEL
         agent_model = st.text_input("Local model (Ollama)", value=DEFAULT_MODEL)
     st.caption(f"Dataset: IBM synthetic AML · {DATASET} · test period")
+
+    live = source == LIVE
+    cases_db = paths["live_cases_db"] if live else paths["cases_db"]
+    alerts = d.load_live_alerts(paths) if live else out["alerts"]      # live alerts are never cached
+    if alerts is None:
+        alerts = out["alerts"].iloc[:0]
+    alerts = apply_cases(alerts, load_cases(cases_db))
     open_cases = int(alerts["status"].isin(OPEN_STATUSES).sum())
     st.caption(f"Open cases: **{open_cases:,}** of {len(alerts):,}")
 
@@ -108,7 +118,8 @@ def chart(spec):
 def page_overview():
     st.markdown(theme.header("Overview", "What the model flagged in the monitoring period"),
                 unsafe_allow_html=True)
-    k = d.overview_kpis(alerts, out["scored"])
+    k = (d.overview_kpis(alerts, total=d.load_live_stats(paths).get("scored")) if live
+         else d.overview_kpis(alerts, out["scored"]))
     period = f"{k['period'][0]:%d %b} – {k['period'][1]:%d %b %Y}"
     st.markdown(theme.kpi_cards([
         ("Transactions scored", f"{k['transactions_scored']:,}" if k["transactions_scored"] else "–", period),
@@ -136,9 +147,78 @@ def page_overview():
                      .rename_axis("status").reset_index(name="alerts"))
     chart(charts.horizontal_bars(status_counts, "status", "alerts", title="Alerts"))
 
-    if evaluation_mode and out["risk_tiers"] is not None:
+    if evaluation_mode and not live and out["risk_tiers"] is not None:
         st.subheader("How the tiers performed (evaluation)")
         st.dataframe(out["risk_tiers"], hide_index=True, width="stretch")
+
+
+STATUS_COLOR = {"Running": theme.TIER_COLOR["Low"], "Catching up": theme.SERIES[0],
+                "No response": theme.TIER_COLOR["High"]}
+
+
+@st.fragment(run_every=2)
+def live_panel():
+    """Refreshes by itself every 2 seconds, without reloading the rest of the page."""
+    stats = d.load_live_stats(paths)
+    found = d.load_live_alerts(paths)
+    status, note = d.live_status(stats)
+    if found is None or not stats:
+        st.info("The live scorer has not run yet. Start Kafka and the scorer first (see the README, "
+                "\"Streaming\"):\n\n`python -m src.streaming.stream_scorer`")
+        return
+    color = STATUS_COLOR.get(status, theme.NEUTRAL)
+    clock = pd.Timestamp(stats["payment_time"]) if stats.get("payment_time") else None
+    st.markdown(f'<span class="badge" style="color:{color}">● {status}</span>'
+                f'&nbsp;&nbsp;<span class="muted">{note}</span>', unsafe_allow_html=True)
+    st.markdown(theme.kpi_cards([
+        ("Payment time", f"{clock:%d %b %H:%M}" if clock is not None else "–", "clock of the replayed payments"),
+        ("Payments scored", f"{stats.get('scored', 0):,}", f"{stats.get('per_second') or 0:,} per second"),
+        ("▲ High", f"{stats.get('high', 0):,}", "review first"),
+        ("◆ Medium", f"{stats.get('medium', 0):,}", "as capacity allows"),
+        ("Typical delay", d.format_delay(stats.get("delay_ms_median")), "from Kafka to a finished score"),
+        ("Rejected", f"{stats.get('rejected', 0):,}", f"{stats.get('duplicates', 0):,} duplicates ignored"),
+    ]), unsafe_allow_html=True)
+    if found.empty:
+        st.caption("No alerts yet.")
+        return
+
+    st.subheader("Alerts over time")
+    chart(charts.alerts_over_time(d.alerts_per_hour(found)))
+
+    head, switch = st.columns([3, 1])
+    head.subheader("Newest alerts")
+    high_only = switch.toggle("High tier only", value=True, key="live_high_only")
+    newest = d.newest_alerts(found, high_only=high_only)
+    view = newest[["alert_id", "risk_tier", "timestamp", "risk_score", "payment_format", "amount_usd",
+                   "from_account_id", "to_account_id", "reason_1"]].copy()
+    view["risk_tier"] = view["risk_tier"].map(lambda t: f"{theme.TIER_ICON.get(t, '')} {t}")
+    st.dataframe(view, hide_index=True, width="stretch", column_config={
+        "alert_id": st.column_config.TextColumn("Alert", width=130),
+        "risk_tier": st.column_config.TextColumn("Tier"),
+        "timestamp": st.column_config.DatetimeColumn("Payment time", format="D MMM, HH:mm"),
+        "risk_score": st.column_config.NumberColumn("Risk score", format="%.2f"),
+        "payment_format": st.column_config.TextColumn("Format"),
+        "amount_usd": st.column_config.NumberColumn("Amount (USD)", format="dollar"),
+        "from_account_id": st.column_config.TextColumn("From", width=150),
+        "to_account_id": st.column_config.TextColumn("To", width=150),
+        "reason_1": st.column_config.TextColumn("Top reason", width=330),
+    })
+    b1, b2, _ = st.columns([1.3, 1.3, 2])
+    clicked = False
+    if not newest.empty:
+        first = newest.iloc[0]["alert_id"]
+        clicked = b1.button("Investigate the newest →", type="primary", on_click=go_to,
+                            args=("Investigation", first, LIVE), key="live_open_newest")
+    clicked = b2.button("Open all in the queue →", on_click=go_to, args=("Alert queue", None, LIVE),
+                        key="live_open_queue") or clicked
+    if clicked:
+        st.rerun()                 # a click in here refreshes only this panel, so ask for the whole page
+
+
+def page_live():
+    st.markdown(theme.header("Live monitor", "Payments scored as they arrive from Kafka"),
+                unsafe_allow_html=True)
+    live_panel()
 
 
 def page_queue():
@@ -170,15 +250,15 @@ def page_queue():
         view, hide_index=True, width="stretch", height=540,
         on_select="rerun", selection_mode="single-row",
         column_config={
-            "alert_id": st.column_config.TextColumn("Alert"),
+            "alert_id": st.column_config.TextColumn("Alert", width=130),
             "risk_tier": st.column_config.TextColumn("Tier"),
             "risk_score": st.column_config.ProgressColumn(
                 "Risk score", min_value=99.0, max_value=100.0, format="%.2f"),
             "est_probability": st.column_config.NumberColumn("Probability", format="percent"),
             "timestamp": st.column_config.DatetimeColumn("Time", format="D MMM YYYY, HH:mm"),
             "amount_usd": st.column_config.NumberColumn("Amount (USD)", format="dollar"),
-            "from_account_id": st.column_config.TextColumn("From"),
-            "to_account_id": st.column_config.TextColumn("To"),
+            "from_account_id": st.column_config.TextColumn("From", width=150),
+            "to_account_id": st.column_config.TextColumn("To", width=150),
             "reason_1": st.column_config.TextColumn("Top reason", width="large"),
             "is_laundering": st.column_config.CheckboxColumn("Laundering (eval)"),
         })
@@ -290,12 +370,12 @@ def page_investigation():
                 note = st.text_area("Investigation notes", value=alert.get("note", "") or "",
                                     height=140)
                 if st.form_submit_button("Save case", type="primary"):
-                    save_case(paths["cases_db"], choice, status, assignee, note)
+                    save_case(cases_db, choice, status, assignee, note)
                     st.success("Saved.")
                     st.rerun()
         with right:
             st.markdown("**History**")
-            hist = case_history(paths["cases_db"], choice)
+            hist = case_history(cases_db, choice)
             if hist.empty:
                 st.caption("No changes yet.")
             else:
@@ -327,6 +407,8 @@ def render_ai_tab(choice, alert):
         with st.spinner("The agent is investigating… (usually 30 seconds to 2 minutes)"):
             try:
                 from src.agent.investigator import save_result
+                # the same alerts as on screen (batch or live), without the true labels
+                agent.tools.alerts = alerts.drop(columns=["is_laundering"], errors="ignore")
                 saved = agent.investigate(choice)
                 save_result(saved, DATASET, PROJECT_ROOT)
             except Exception as exc:
@@ -366,7 +448,7 @@ def render_ai_tab(choice, alert):
         (st.success if level == "success" else st.warning)(md(text))
         if st.button("Add AI summary to case notes", key=f"note_ai_{choice}"):
             note = ((alert.get("note") or "") + "\n\n" + agent_view.case_note(saved)).strip()
-            save_case(paths["cases_db"], choice,
+            save_case(cases_db, choice,
                       alert["status"] if alert["status"] in STATUSES else "New",
                       alert.get("assignee", "") or "", note)
             st.success("Added to the case notes (see the Case tab).")
@@ -445,9 +527,12 @@ dataset (HI-Small, 5.1M transactions).
 | Scoring | 0–100 risk score, High / Medium / Low tiers, calibrated probability |
 | This dashboard | Presentation layer + case management (SQLite) |
 
-**Architecture.** The dashboard reads pipeline outputs through one data-access module and
-stores investigators' decisions separately. When streaming (Kafka) is added, the
-scorer will write alerts to a store and only the data-access module changes.
+**Batch and live.** The same model and rules run in two ways: on files (batch) and on payments
+read one by one from Kafka (live). Replaying the test period through Kafka gave exactly the same
+9,596 alerts as the batch run. Choose which alerts to see under "Alerts from" in the sidebar.
+
+**Architecture.** The dashboard reads both through one data-access module and stores
+investigators' decisions separately.
 
 **Limitations**
 - Synthetic data: results are not evidence of performance on real bank data.
@@ -457,5 +542,12 @@ scorer will write alerts to a store and only the data-access module changes.
 """)
 
 
-{"Overview": page_overview, "Alert queue": page_queue, "Investigation": page_investigation,
- "Model performance": page_performance, "About": page_about}[page]()
+NEEDS_ALERTS = {"Overview", "Alert queue", "Investigation"}
+if page in NEEDS_ALERTS and alerts.empty:
+    st.info("No live alerts yet. Start the scorer (see the Live monitor page), or switch "
+            f"\"Alerts from\" to {BATCH} in the sidebar.")
+    st.stop()
+
+{"Overview": page_overview, "Live monitor": page_live, "Alert queue": page_queue,
+ "Investigation": page_investigation, "Model performance": page_performance,
+ "About": page_about}[page]()
