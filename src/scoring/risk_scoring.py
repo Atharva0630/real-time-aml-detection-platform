@@ -30,6 +30,7 @@ Usage (from the project root):
 
 import argparse
 import json
+import sys
 import time
 from pathlib import Path
 
@@ -79,6 +80,24 @@ class RiskScorer:
 
     def probability(self, scores):
         return self.calibrator_.predict(np.asarray(scores, dtype="float64"))
+
+
+def load_scorer(path):
+    """
+    Load a saved RiskScorer from any program.
+
+    Python files the class under the module it was created in. Scorers saved by running
+    this file directly were filed under "__main__", where other programs cannot find it.
+    """
+    main_module = sys.modules["__main__"]
+    missing = not hasattr(main_module, "RiskScorer")
+    if missing:
+        main_module.RiskScorer = RiskScorer
+    try:
+        return joblib.load(path)
+    finally:
+        if missing:
+            del main_module.RiskScorer
 
 
 def combine_components(components, weights=COMPONENT_WEIGHTS):
@@ -244,4 +263,6 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    # run the imported copy, so the scorer is saved as src.scoring.risk_scoring.RiskScorer
+    from src.scoring.risk_scoring import main as run_main
+    run_main()

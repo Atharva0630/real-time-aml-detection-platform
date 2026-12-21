@@ -4,7 +4,7 @@
 
 Explainable anti-money-laundering (AML) detection on IBM's synthetic AML transactions dataset (HI-Small, 5.08 million transactions). The pipeline ingests and validates raw transactions, builds leakage-safe behavioural features, scores every transaction with XGBoost, explains each alert with SHAP reason codes, turns scores into a 0-100 risk score with High/Medium/Low tiers, and serves the alerts in a Streamlit investigation dashboard with case management.
 
-> **Status (December 2026):** the batch pipeline, risk scoring and dashboard work end to end on HI-Small. An AI investigation assistant is experimental. Kafka streaming is in progress: payments can be replayed into a topic and the live features match the batch features, but live scoring is not built yet. Orchestration (Airflow) and a Docker image for the dashboard are planned; see [Roadmap](#roadmap).
+> **Status (December 2026):** the batch pipeline, risk scoring and dashboard work end to end on HI-Small. An AI investigation assistant is experimental. Kafka streaming works from the command line: payments are replayed into a topic and scored as they arrive. A live view in the dashboard is next. Orchestration (Airflow) and a Docker image for the dashboard are planned; see [Roadmap](#roadmap).
 >
 > This is an educational prototype on synthetic data, not a certified AML compliance system.
 
@@ -192,16 +192,24 @@ docker compose up -d --wait
 docker exec aml-kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --create --if-not-exists --topic aml.transactions --partitions 1
 ```
 
-Check that the live features match the batch features (no Kafka needed), then replay payments from the test period:
+Start the scorer in one terminal and the replay in a second one:
 
 ```bash
-python -m src.streaming.check_features
-python -m src.producers.replay_producer --limit 1000
+python -m src.streaming.stream_scorer                   # terminal 1: runs until Ctrl+C
+python -m src.producers.replay_producer --speed 600     # terminal 2: 10 minutes of payments per second
+```
+
+Alerts are saved to `outputs/live/`. Two checks compare streaming with the batch pipeline:
+
+```bash
+python -m src.streaming.check_features    # every live feature value, no Kafka needed
+python -m src.streaming.check_alerts      # every live alert, after stream_scorer has run
 ```
 
 - **Same features live and in batch.** `src/streaming/online_features.py` computes the 28 features one payment at a time. A payment only counts as history once the clock has moved past its minute, which is the batch rule.
 - **One partition.** Kafka keeps order only within a partition, and the sender and receiver history needs every payment in time order. More partitions would need a shared store for the account history.
 - **No labels on the topic.** `is_laundering` is never sent.
+- **Safe to restart.** The scorer re-reads the topic from its first message and rebuilds its results, so a restart gives the same alerts. Payments sent twice count once. Late or invalid messages are kept in a separate table with the reason.
 
 To start clean: `docker compose down`, then the two commands above.
 
@@ -239,7 +247,7 @@ real-time-aml-detection-platform/
 │   ├── agent/            experimental AI investigation assistant
 │   ├── schema/           Kafka message format and validation
 │   ├── producers/        replays past payments into Kafka
-│   ├── streaming/        live features and the live-vs-batch check
+│   ├── streaming/        live features, live scoring and the live-vs-batch checks
 │   └── graph/            placeholder
 ├── tests/unit/           pytest unit tests
 ├── airflow/dags/         placeholder for planned orchestration
@@ -264,7 +272,7 @@ Raw data, Parquet files, trained models, case databases and AI reports are git-i
 - [x] AI investigation assistant: evaluated on 2 x 20 alerts (useful for summaries, not for decisions)
 - [x] Checked whether graph features could catch non-ACH laundering (unlikely, see Findings)
 - [ ] Anomaly detection (Isolation Forest)
-- [ ] Streaming with Apache Kafka: replay producer and live features done; live scoring and live alerts next
+- [ ] Streaming with Apache Kafka: replay, live features and live scoring done; live dashboard view next
 - [ ] Orchestration with Apache Airflow
 - [ ] Docker image for the dashboard
 - [ ] Run on the HI-Large dataset

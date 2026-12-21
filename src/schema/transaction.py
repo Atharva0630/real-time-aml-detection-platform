@@ -56,7 +56,7 @@ def parse_message(raw):
     """Bytes from Kafka -> Transaction. Raises InvalidTransaction with the reason."""
     try:
         data = json.loads(raw)
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+    except (TypeError, UnicodeDecodeError, json.JSONDecodeError) as exc:      # TypeError: empty message
         raise InvalidTransaction(f"not valid JSON: {exc}") from None
     if not isinstance(data, dict):
         raise InvalidTransaction("not a JSON object")

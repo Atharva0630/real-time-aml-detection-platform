@@ -12,3 +12,4 @@ data/features/
 outputs/cases/
 outputs/agent/
 outputs/reports/*_agent_reports.jsonl
+outputs/live/
