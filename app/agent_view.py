@@ -3,12 +3,6 @@
 import json
 from pathlib import Path
 
-from app.theme import TIER_COLOR
-
-REC_STYLE = {"escalate": (TIER_COLOR["High"], "▲", "Escalate"),
-             "monitor": (TIER_COLOR["Medium"], "◆", "Monitor"),
-             "close": (TIER_COLOR["Low"], "●", "Close")}
-
 
 def report_path(root, dataset, alert_id):
     folder = dataset.lower().replace("-", "_")
@@ -25,10 +19,15 @@ def load_saved(root, dataset, alert_id):
         return None
 
 
-def recommendation_badge(rec, confidence):
-    color, icon, label = REC_STYLE.get(rec, ("#9c9c9c", "?", str(rec).title()))
-    return (f'<span class="badge" style="color:{color}">{icon} AI suggests: {label}</span>'
-            f'&nbsp;<span class="pill">confidence: {confidence}</span>')
+def md(text):
+    """Escape dollar signs: Streamlit shows the text between two of them as a formula."""
+    return str(text).replace("$", "\\$")
+
+
+def check_verdicts(result):
+    """What the check tools worked out in code, as (icon, text) pairs. Empty for old reports."""
+    lines = [v for v in result.get("evidence_summary", []) if not v.startswith("Alert amount")]
+    return [("○" if v.startswith("NO ") else "●", v) for v in lines]
 
 
 def evidence_chips(txn_ids):
@@ -59,8 +58,8 @@ def fact_check_message(fc, cc=None):
 def case_note(result):
     """Short text to paste into the case notes."""
     r = result["report"]
-    lines = [f"[AI assistant, {result.get('model', '')}] Suggests {r['recommendation'].upper()} "
-             f"(confidence {r['confidence']}).", r["summary"]]
+    lines = [f"[AI assistant, {result.get('model', '')}] Evidence summary", r["summary"]]
+    lines += [f"- {text}" for _, text in check_verdicts(result)]
     for p in r.get("patterns", []):
         lines.append(f"- {p['pattern']}: {', '.join(p.get('evidence_txn_ids', []))}")
     if (not result["fact_check"].get("grounded")

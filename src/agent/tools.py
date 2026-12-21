@@ -209,6 +209,12 @@ class InvestigationTools:
             raise ValueError(f"'{account_id}' is not an account ID. Use a real ID from the tool "
                              f"results, e.g. the sender {self.alert['from_account_id']} or the "
                              f"receiver {self.alert['to_account_id']}.")
+        # A mistyped ID must be an error. Otherwise the tools would answer "received no money"
+        # about an account that does not exist, and that would look like a finding.
+        if self._load([account_id]).empty:
+            raise ValueError(f"No account '{account_id}' in the data up to the alert's time. Check the "
+                             f"ID: the sender is {self.alert['from_account_id']} and the receiver is "
+                             f"{self.alert['to_account_id']}.")
         return account_id
 
     def _usage(self, name):
@@ -333,7 +339,7 @@ class InvestigationTools:
                              f"to {b}, {len(ba)} from {b} back to {a})")
             if through:
                 parts.append(f"money also went from {b} back to {a} through {', '.join(via_ba)}")
-            verdict = "LOOP FOUND: " + "; ".join(parts) + ". A money loop is strong evidence."
+            verdict = "LOOP FOUND: " + "; ".join(parts) + ". The risk score already counts payments back to the sender."
         else:
             verdict = (f"NO LOOP: no money went from {b} back to {a}, "
                        "directly or through one intermediary account.")
@@ -390,6 +396,8 @@ class InvestigationTools:
             verdict = (f"{strength.upper()} PASS-THROUGH: {account_id} received ${received:,.2f} "
                        f"({share:.0%} of the ${alert_amount:,.2f} alert amount) and started paying "
                        f"out {gap_hours} hours later.")
+            if strength == "strong":
+                verdict += " Many ordinary payments also look like this."
             if weak_because:
                 verdict += " Weak because " + " and ".join(weak_because) + "."
         self.findings["pass_through"][account_id] = {

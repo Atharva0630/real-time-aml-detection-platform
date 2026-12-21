@@ -13,7 +13,11 @@ The AML investigation agent.
 5. A consistency check flags claims that contradict the tools' verdicts
    (for example "no loop" when check_money_loop found one).
 
-The agent never sees ground-truth labels, and a human makes the final decision.
+The report has no recommendation. In a 20-alert evaluation the model's recommendations only
+repeated the check tools' verdicts and did not separate laundering from non-laundering, so the
+risk score ranks alerts, this agent summarises the evidence, and a human decides.
+
+The agent never sees ground-truth labels.
 
 Usage (from the project root, Ollama running):
     python -m src.agent.investigator --alert ALERT-000001
@@ -25,6 +29,7 @@ import argparse
 import json
 import re
 import time
+from itertools import combinations
 from pathlib import Path
 
 from src.agent.tools import TOOL_NAMES, TOOL_SCHEMAS, normalize_tool_call
@@ -32,10 +37,10 @@ from src.agent.tools import TOOL_NAMES, TOOL_SCHEMAS, normalize_tool_call
 MAX_STEPS = 6
 MIN_TOOLS = 3                     # fewer distinct tools than this -> run the standard plan
 MAX_FAILED_ROUNDS = 2             # stop after this many rounds in a row where every call failed
-RECOMMENDATIONS = ["escalate", "monitor", "close"]
 
 SYSTEM_PROMPT = """You are an anti-money-laundering (AML) investigation assistant helping a human analyst.
-You investigate ONE alert using the tools provided, then write a case report.
+You gather the evidence on ONE alert using the tools provided, then summarise it in a case report.
+The analyst decides what to do with the alert, so you never recommend an action.
 
 How to investigate:
 - You are given the alert details at the start (get_alert_details has already been run).
@@ -52,20 +57,19 @@ How to investigate:
 Judging the evidence:
 - check_money_loop and check_pass_through return a "verdict" line worked out by code.
   Trust the verdict: never contradict it or redo its arithmetic.
-- Pass-through is only strong if the sender received at least half of the alert amount
-  and started paying out within 6 hours. A small or slow inflow is weak evidence.
-- A money loop (receiver paid the sender before, or via one intermediary) is strong evidence.
+- "Strong" pass-through describes size and speed: at least half of the alert amount came in and
+  money started going out within 6 hours. It is a lead to check, because many ordinary payments
+  also look like this. A small or slow inflow is weak.
+- A money loop means the receiver paid the sender before, directly or via one intermediary. The
+  risk score already counts payments back to the sender, so do not present it as new proof.
 - Mitigating factors are facts that make laundering LESS likely, for example: many regular
   ONE-WAY payments from the sender to the receiver over a long period (like a salary or rent),
   check_money_loop found no loop, check_pass_through found no meaningful inflow, no earlier alerts.
-- Money flowing BOTH ways between the two accounts is a loop. It is suspicious, never mitigating,
-  even if it happened over a long period.
-- Only list a mitigating factor if a tool result shows it. Do not claim amounts are "normal"
-  or "in line with activity" unless you compared them with the account's activity numbers.
-- If you found a strong pattern (a loop, or strong pass-through), do not let neutral facts
-  weaken your recommendation.
-- Weigh both sides before recommending: escalate (strong patterns), monitor (some signals, unclear),
-  close (no meaningful signals beyond the score).
+- Money flowing BOTH ways between the two accounts is a loop. List it under patterns, never as a
+  mitigating factor, even if it happened over a long period.
+- Only list a mitigating factor if a tool result shows it. No tool measures what is usual for an
+  account, so never call activity "normal", "typical" or "regular business", and never use the
+  day of the week as a factor.
 
 How to call tools:
 - Pass the arguments directly, for example check_money_loop with
@@ -83,12 +87,12 @@ sender and the receiver."""
 FINAL_PROMPT = """Now write the case report as JSON with these fields:
 - "summary": 2-4 sentences in plain English for the analyst.
 - "patterns": list of patterns found, each {"pattern", "explanation", "evidence_txn_ids"}.
-   Use an empty list if no suspicious pattern was found.
+   List only patterns that WERE found. Use an empty list if there were none.
 - "mitigating_factors": list of short strings (facts that make laundering LESS likely).
-- "recommendation": one of "escalate", "monitor", "close".
-- "confidence": one of "low", "medium", "high".
+   Use an empty list if the tools showed none.
 - "key_facts": list of {"fact", "txn_id"} with the most important facts.
-Use only facts from the tool results above."""
+Use only facts from the tool results above. Do not call anything normal, typical or usual, do not
+mention the day of the week, and do not say what should be done with the alert."""
 
 REPORT_SCHEMA = {
     "type": "object",
@@ -99,21 +103,22 @@ REPORT_SCHEMA = {
             "evidence_txn_ids": {"type": "array", "items": {"type": "string"}}},
             "required": ["pattern", "explanation", "evidence_txn_ids"]}},
         "mitigating_factors": {"type": "array", "items": {"type": "string"}},
-        "recommendation": {"type": "string", "enum": RECOMMENDATIONS},
-        "confidence": {"type": "string", "enum": ["low", "medium", "high"]},
         "key_facts": {"type": "array", "items": {"type": "object", "properties": {
             "fact": {"type": "string"}, "txn_id": {"type": "string"}},
             "required": ["fact", "txn_id"]}},
     },
-    "required": ["summary", "patterns", "mitigating_factors", "recommendation",
-                 "confidence", "key_facts"],
+    "required": ["summary", "patterns", "mitigating_factors", "key_facts"],
 }
 
 TXN_ID = re.compile(r"\b[A-Z]{2}-[A-Za-z]+-\d{9}\b")
 ACCOUNT_ID = re.compile(r"\b\d{1,6}_[0-9A-F]{6,12}\b")
-# Money written as "$1,120.98", "US$1,120.98", "USD 1,120.98" or "1,120.98 USD"
-_NUM = r"(\d[\d,]*(?:\.\d+)?)"
-MONEY = re.compile(rf"(?:US)?\$\s?{_NUM}|\bUSD\s?{_NUM}|{_NUM}\s?(?:USD|US dollars|dollars)\b", re.I)
+# Money written as "$1,120.98", "US$1,120.98", "USD 1,120.98", "1,120.98 USD" or "$1.2 million"
+_NUM = r"(\d[\d,]*(?:\.\d+)?)(?:\s?(thousand|million|billion|[kmb])\b)?"
+MONEY = re.compile(rf"(?:(?:US)?\$|\bUSD)\s?{_NUM}|{_NUM}\s?(?:USD|US dollars|dollars)\b", re.I)
+SCALE = {"k": 1e3, "thousand": 1e3, "m": 1e6, "million": 1e6, "b": 1e9, "billion": 1e9}
+TOTAL_WORDS = re.compile(r"\b(?:total|sum|combined|altogether|together)", re.I)
+# What the model writes in an ID field when a fact has no single transaction behind it
+NO_ID = {"", "-", "none", "n/a", "na", "null", "not applicable"}
 
 # Phrases the consistency check looks for in the report
 LOOP_WORDS = re.compile(r"\b(loop|cycle|round[- ]trip|circular|back and forth|both ways)", re.I)
@@ -122,12 +127,16 @@ NO_LOOP = re.compile(r"\bno (?:money |direct )?loop|\bloop (?:was |is )?not foun
 # A pattern titled "No money loop" says the pattern is absent; it does not claim one
 ABSENT_PATTERN = re.compile(r"^\W*(?:no|not|without|absence of|lack of)\b", re.I)
 STRONG_PT = re.compile(r"\bstrong (?:evidence of )?pass[- ]through", re.I)
+# "longer than the 6-hour threshold for strong pass-through" does not claim a strong one
+NOT_STRONG = re.compile(r"\b(?:no|not|without|insufficient|lacks?|outside|longer than|more than|below|"
+                        r"rather than|short of|too (?:small|slow|late|low|weak))\b", re.I)
 WEAK_PT = re.compile(r"\b(?:weak|small|minor) (?:evidence of )?pass[- ]through"
                      r"|pass[- ]through (?:is|was) (?:only )?weak", re.I)
 MORE_THAN_HOURS = re.compile(r"\b(?:more|longer|over) than (\d+(?:\.\d+)?) hours", re.I)
 WITHIN_HOURS = re.compile(r"\b(?:within|less than|under) (\d+(?:\.\d+)?) hours", re.I)
 INFLOW_WORDS = re.compile(r"inflow|received|receiv|money in|pass[- ]through", re.I)
-NORMAL_CLAIM = re.compile(r"\bnormal\b|\bnot unusual|\btypical\b|\bin line with|\bnothing unusual", re.I)
+NORMAL_CLAIM = re.compile(r"\bnormal\b|\bnot unusual|\btypical\b(?! (?:money )?laundering)|\bin line with|\bnothing unusual", re.I)
+ADVICE = re.compile(r"\b(?:recommend|escalat)", re.I)
 ALERT_AMOUNT = re.compile(r"\balert(?:ed)? (?:payment |transaction )?amount\W{0,3}(?:of |is |was )?"
                           r"(?:US)?\$?\s?(\d[\d,]*(?:\.\d+)?)", re.I)
 
@@ -136,32 +145,57 @@ def _to_float(text):
     return float(text.replace(",", ""))
 
 
+def _amounts(text):
+    """Dollar amounts in a text, with "$1.2 million" read as 1,200,000."""
+    out = []
+    for m in MONEY.finditer(text):
+        number, scale = (m.group(1), m.group(2)) if m.group(1) else (m.group(3), m.group(4))
+        out.append(_to_float(number) * SCALE.get((scale or "").lower(), 1))
+    return out
+
+
+def _ids_in(value):
+    """Transaction IDs in one ID field. The model sometimes writes several, or "none"."""
+    value = str(value or "").strip()
+    return TXN_ID.findall(value) or ([] if value.lower() in NO_ID else [value])
+
+
 # ---------------------------------------------------------------- fact check
 def fact_check(report, tools, tolerance=0.01):
     """Check every ID and dollar amount in the report against what the tools returned."""
     text = json.dumps(report)
     cited_ids = set(TXN_ID.findall(text))
     for p in report.get("patterns", []):
-        cited_ids.update(map(str, p.get("evidence_txn_ids", [])))
-    cited_ids.update(str(k.get("txn_id", "")) for k in report.get("key_facts", []) if k.get("txn_id"))
-    cited_ids.discard("")
+        cited_ids.update(i for v in p.get("evidence_txn_ids", []) for i in _ids_in(v))
+    cited_ids.update(i for k in report.get("key_facts", []) for i in _ids_in(k.get("txn_id")))
 
     accounts = set(ACCOUNT_ID.findall(text))
-    amounts = [_to_float(next(g for g in m if g)) for m in MONEY.findall(text)]
     seen = tools.seen_amounts
 
     def amount_ok(x):
         return any(abs(x - s) <= max(1.0, tolerance * abs(s)) for s in seen)
 
+    amounts, unsupported_amounts = [], set()
+    for sentence, _ in _report_sentences(report):
+        found = _amounts(sentence)
+        amounts += found
+        supported = [x for x in found if amount_ok(x)]
+        for x in found:
+            # a total is fine when the amounts it adds up are in the same sentence
+            is_sum = TOTAL_WORDS.search(sentence) and any(
+                abs(sum(c) - x) <= 1.0 for n in range(2, min(len(supported), 6) + 1)
+                for c in combinations(supported, n))
+            if not (amount_ok(x) or is_sum):
+                unsupported_amounts.add(x)
+
     unknown_ids = sorted(cited_ids - tools.seen_txn_ids)
     unknown_accounts = sorted(accounts - tools.seen_accounts)
-    unsupported_amounts = sorted({x for x in amounts if not amount_ok(x)})
     return {
         "cited_txn_ids": len(cited_ids),
         "unknown_txn_ids": unknown_ids,
         "unknown_accounts": unknown_accounts,
         "amounts_checked": len(amounts),
-        "unsupported_amounts": unsupported_amounts,
+        "unsupported_amounts": sorted(unsupported_amounts),
         "grounded": not (unknown_ids or unknown_accounts or unsupported_amounts),
     }
 
@@ -174,6 +208,15 @@ def _report_sentences(report):
     parts += [str(m) for m in report.get("mitigating_factors", [])]
     parts += [str(k.get("fact", "")) for k in report.get("key_facts", [])]
     return [(s, p) for p in parts for s in re.split(r"(?<=[.!?])\s+", p) if s.strip()]
+
+
+def _claims_strong_pass_through(sentence):
+    """True for "a strong pass-through", False for "too slow for a strong pass-through"."""
+    for m in STRONG_PT.finditer(sentence):
+        clause = re.split(r"[,;:]|\b(?:but|while|however|although)\b", sentence[:m.start()], flags=re.I)[-1]
+        if not NOT_STRONG.search(clause):
+            return True
+    return False
 
 
 def _accounts_meant(sentence, passage, sender, receiver):
@@ -204,7 +247,7 @@ def consistency_check(report, tools):
     # Pattern titles that claim something was found ("No money loop" is not such a claim)
     claimed = " ".join(name for name in (str(p.get("pattern", "")) for p in report.get("patterns", []))
                        if not (ABSENT_PATTERN.search(name) or NO_LOOP.search(name)))
-    rec = report.get("recommendation", "")
+    rec = report.get("recommendation")                    # only in reports saved before it was removed
     mitigating = report.get("mitigating_factors", []) or []
     issues, checks = [], ["alert_amount", "mitigating_factors"]
 
@@ -242,7 +285,7 @@ def consistency_check(report, tools):
             meant = [results[x] for x in _accounts_meant(sentence, passage, sender, receiver)
                      if x in results] or [pt]
             strengths = {f["strength"] for f in meant}
-            if "strong" not in strengths and STRONG_PT.search(sentence):
+            if "strong" not in strengths and _claims_strong_pass_through(sentence):
                 issues.append(f"The report calls the pass-through strong, but check_pass_through "
                               f"rated it {meant[0]['strength']}.")
             if strengths == {"strong"} and WEAK_PT.search(sentence):
@@ -263,9 +306,11 @@ def consistency_check(report, tools):
     strong = [name for name, found in [("a money loop", loop is not None and loop["loop"]),
                                        ("a strong pass-through", pt is not None and pt["strength"] == "strong")]
               if found]
-    if strong and rec != "escalate":
+    if rec is None and ADVICE.search(text):
+        issues.append("The report says what to do with the alert. That is the analyst's decision.")
+    if rec and strong and rec != "escalate":
         issues.append(f"The tools found {' and '.join(strong)} (strong evidence under the agent's "
-                      f"own rules), but it recommends {rec.upper() or 'nothing'}.")
+                      f"own rules), but it recommends {rec.upper()}.")
 
     issues = list(dict.fromkeys(issues))                  # the same claim can appear twice
     return {"consistent": not issues, "issues": issues, "checks_run": checks}
@@ -378,10 +423,9 @@ class Investigator:
                                                             "Reply with the JSON object only."})
         if report is None:
             report = {"summary": "The model did not return a valid report.", "patterns": [],
-                      "mitigating_factors": [], "recommendation": "monitor",
-                      "confidence": "low", "key_facts": [], "error": parse_error}
-        if report.get("recommendation") not in RECOMMENDATIONS:
-            report["recommendation"] = "monitor"
+                      "mitigating_factors": [], "key_facts": [], "error": parse_error}
+        for field in ("recommendation", "confidence"):        # not the agent's call to make
+            report.pop(field, None)
         for p in report.get("patterns", []):                  # the model sometimes repeats IDs
             p["evidence_txn_ids"] = list(dict.fromkeys(map(str, p.get("evidence_txn_ids", []))))
 
@@ -436,7 +480,9 @@ def print_result(result):
     r, fc = result["report"], result["fact_check"]
     print(f"\n========== AI INVESTIGATION: {result['alert_id']} ({result['model']}, "
           f"{result['seconds']}s) ==========")
-    print(f"Recommendation: {r['recommendation'].upper()}  (confidence: {r['confidence']})")
+    print("What the checks found (worked out by code):")
+    for line in result.get("evidence_summary", []):
+        print(f"  - {line}")
     print(f"\nSummary: {r['summary']}")
     if r.get("patterns"):
         print("\nPatterns found:")

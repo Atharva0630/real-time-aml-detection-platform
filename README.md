@@ -39,6 +39,33 @@ A random model scores a PR-AUC equal to the laundering rate (about 0.001), so XG
 
 Full analysis: [`notebooks/04_baseline_results.ipynb`](notebooks/04_baseline_results.ipynb).
 
+### AI investigation assistant: evaluation
+
+The first version also recommended escalate, monitor or close. It was tested on 20 High-tier test alerts, 10 laundering and 10 not. The assistant never sees the labels.
+
+| Measure | Result |
+|---|---:|
+| Laundering alerts it recommended escalating | 3 of 10 |
+| Non-laundering alerts it recommended escalating | 2 of 10 |
+| Reports where every transaction ID and amount matches the data | 20 of 20 |
+| Reports with no unsupported or contradictory claim | 10 of 20 |
+| Average time per alert (Qwen3 4B, RTX 3050 4 GB) | 50 s |
+
+3 against 2 is no better than chance on this sample. All 20 recommendations also match a fixed rule: escalate if the tools found a money loop or a strong pass-through, otherwise monitor. That rule needs no language model, so it was run on all 931 High-tier alerts:
+
+| Signal | Alerts flagged | Laundering if flagged | Laundering if not flagged | Same number picked by risk score |
+|---|---:|---:|---:|---:|
+| Money loop | 120 | 23.3% | 46.5% | 86.7% |
+| Strong pass-through | 153 | 76.5% | 37.0% | 85.6% |
+| Either (the assistant's rule) | 248 | 51.2% | 40.7% | 75.8% |
+
+- **The risk score is the better guide.** For the same number of alerts it finds more laundering than either signal.
+- **A money loop is a real warning sign, but the score already counts it.** On validation, 7.7% of laundering transactions have one against 0.1% of normal ones. Inside the High tier it is not extra evidence: a payment back to the sender is already a top-3 reason for 74% of the alerts with a direct loop.
+- **A strong pass-through stands out only inside this tier.** Among validation ACH payments it is no more common in laundering (24.5%) than in normal payments (27.8%).
+- **What changed:** the assistant no longer recommends an action. The risk score ranks alerts, the assistant summarises evidence, and the analyst decides.
+- The usual unsupported claim was calling activity "normal" when no tool measured that.
+- The test-period figures were not used to change any model or threshold.
+
 ## How it works
 
 ```mermaid
@@ -138,6 +165,8 @@ Optional AI assistant (Ollama running):
 
 ```bash
 python -m src.agent.investigator --alert ALERT-000001
+python -m src.agent.evaluate_agent --n 20                  # 20-alert evaluation
+python -m src.agent.evaluate_agent --recheck --rule-check  # re-score and test the rule, no model needed
 ```
 
 On a 4 GB GPU, add `--num-gpu 99` (or set the environment variable `AGENT_NUM_GPU=99`) so the whole model runs on the GPU; otherwise Ollama may leave part of it on the CPU.
@@ -194,7 +223,7 @@ Raw data, Parquet files, trained models, case databases and AI reports are git-i
 - [x] 0-100 risk score, tiers, calibrated probability and alerts table
 - [x] Streamlit dashboard with case management
 - [x] Unit tests (pytest)
-- [ ] AI investigation assistant: evaluate on 20 alerts (works end to end on single alerts)
+- [x] AI investigation assistant: evaluated on 20 alerts (useful for summaries, not for decisions)
 - [ ] Graph features to catch non-ACH laundering
 - [ ] Anomaly detection (Isolation Forest)
 - [ ] Streaming ingestion with Apache Kafka

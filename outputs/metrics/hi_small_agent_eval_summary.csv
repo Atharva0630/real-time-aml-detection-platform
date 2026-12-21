@@ -1,0 +1,14 @@
+,value
+alerts_evaluated,20.0
+escalate_rate_laundering_%,30.0
+close_rate_laundering_%,0.0
+escalate_rate_not_laundering_%,20.0
+close_rate_not_laundering_%,0.0
+precision_of_escalate_%,60.0
+base_rate_in_sample_%,50.0
+fact_check_pass_%,100.0
+consistency_pass_%,50.0
+agent_chose_tools_itself_%,100.0
+agent_tool_call_failure_%,0.0
+matches_code_rule_%,100.0
+avg_seconds,50.4

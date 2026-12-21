@@ -339,9 +339,13 @@ def render_ai_tab(choice, alert):
         return
 
     r, fc = saved["report"], saved["fact_check"]
-    st.markdown(agent_view.recommendation_badge(r["recommendation"], r["confidence"]),
-                unsafe_allow_html=True)
-    st.markdown(f"#### Summary\n{r['summary']}")
+    md = agent_view.md
+    st.markdown(f"#### Summary\n{md(r['summary'])}")
+    verdicts = agent_view.check_verdicts(saved)
+    if verdicts:
+        st.markdown("#### What the checks found")
+        st.markdown("\n".join(f"- {icon} {md(text)}" for icon, text in verdicts))
+        st.caption("Worked out by code from the transactions, not by the language model.")
 
     left, right = st.columns([1.3, 1], gap="large")
     with left:
@@ -349,7 +353,7 @@ def render_ai_tab(choice, alert):
         if not r.get("patterns"):
             st.caption("No suspicious pattern reported.")
         for p in r.get("patterns", []):
-            st.markdown(f"**{p['pattern']}** — {p['explanation']}<br>"
+            st.markdown(f"**{md(p['pattern'])}** — {md(p['explanation'])}<br>"
                         f"{agent_view.evidence_chips(p.get('evidence_txn_ids', []))}",
                         unsafe_allow_html=True)
         if r.get("key_facts"):
@@ -358,9 +362,9 @@ def render_ai_tab(choice, alert):
     with right:
         st.markdown("#### Mitigating factors")
         for m in r.get("mitigating_factors", []) or ["None reported."]:
-            st.markdown(f"- {m}")
+            st.markdown(f"- {md(m)}")
         level, text = agent_view.fact_check_message(fc, saved.get("consistency_check"))
-        (st.success if level == "success" else st.warning)(text)
+        (st.success if level == "success" else st.warning)(md(text))
         if st.button("Add AI summary to case notes", key=f"note_ai_{choice}"):
             note = ((alert.get("note") or "") + "\n\n" + agent_view.case_note(saved)).strip()
             save_case(paths["cases_db"], choice,
@@ -374,7 +378,7 @@ def render_ai_tab(choice, alert):
         if not trace.empty:
             trace["arguments"] = trace["arguments"].astype(str)
             st.dataframe(trace, hide_index=True, width="stretch")
-    st.caption("AI output can be wrong. A suggestion to escalate is not proof of money laundering.")
+    st.caption("AI output can be wrong. The assistant summarises evidence; it does not judge whether an alert is laundering.")
 
 
 def _alert_label(alert_id):

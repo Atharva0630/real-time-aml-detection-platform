@@ -148,7 +148,7 @@ def test_agent_uses_tools_then_reports():
     result = Investigator(llm, make_tools()).investigate("ALERT-000001")
     assert result["fallback_used"] is False
     assert result["tools_used"] == ["check_money_loop", "check_pass_through", "get_alert_details"]
-    assert result["report"]["recommendation"] == "escalate"
+    assert "recommendation" not in result["report"]            # the analyst decides, not the agent
     assert result["fact_check"]["grounded"]
     assert llm.calls[-1]["format"] is True                     # final turn uses the JSON schema
 
@@ -163,7 +163,7 @@ def test_agent_falls_back_to_standard_plan_when_model_skips_tools():
     assert all(t["source"] == "standard_plan" for t in result["trace"][1:])
 
 
-def test_agent_survives_invalid_json_and_bad_recommendation():
+def test_agent_survives_invalid_json_and_drops_a_recommendation():
     llm = ScriptedLLM([{"content": "", "tool_calls": [call("get_alert_details"),
                                                      call("get_counterparties", account_id="10_AAAAAA"),
                                                      call("check_pass_through", account_id="10_AAAAAA")]},
@@ -171,7 +171,8 @@ def test_agent_survives_invalid_json_and_bad_recommendation():
                        {"content": "not json", "tool_calls": []},
                        {"content": json.dumps(dict(REPORT, recommendation="arrest")), "tool_calls": []}])
     result = Investigator(llm, make_tools()).investigate("ALERT-000001")
-    assert result["report"]["recommendation"] == "monitor"     # invalid value replaced safely
+    assert "recommendation" not in result["report"] and "confidence" not in result["report"]
+    assert result["report"]["summary"] == REPORT["summary"]
 
 
 def test_agent_stops_after_max_steps():
@@ -459,3 +460,115 @@ def test_pass_through_claims_are_matched_to_the_right_account():
                                     "explanation": "The sender paid out within 2.5 hours of receiving money."}])
     issues = " | ".join(consistency_check(wrong, tools)["issues"])
     assert "calls the pass-through strong" in issues and "within 2.5 hours" in issues
+
+
+# ---------------------------------------------------------------- false alarms seen in the 20-alert evaluation
+def fact_report(**changes):
+    return dict({"summary": "One payment.", "patterns": [], "mitigating_factors": [],
+                 "key_facts": [], "recommendation": "monitor"}, **changes)
+
+
+def test_fact_check_accepts_none_and_several_ids_in_one_field():
+    tools = make_tools()
+    tools.call("check_money_loop", {"account_a": "10_AAAAAA", "account_b": "20_BBBBBB"})
+    fc = fact_check(fact_report(key_facts=[
+        {"fact": "No alerts.", "txn_id": "none"},
+        {"fact": "Both.", "txn_id": "HI-Small-000000001, HI-Small-000000002"}]), tools)
+    assert fc["grounded"] and fc["cited_txn_ids"] == 2
+    fc = fact_check(fact_report(key_facts=[
+        {"fact": "x", "txn_id": "HI-Small-000000001, HI-Small-000999999"},
+        {"fact": "y", "txn_id": "made-up"}]), tools)
+    assert fc["unknown_txn_ids"] == ["HI-Small-000999999", "made-up"]
+
+
+def test_fact_check_reads_millions():
+    tools = make_tools()
+    tools._record_amount(180_401_520.45)
+    assert fact_check(fact_report(summary="It received $180 million by cheque."), tools)["grounded"]
+    assert fact_check(fact_report(summary="It received $250 million by cheque."),
+                      tools)["unsupported_amounts"] == [250e6]
+
+
+def test_fact_check_accepts_a_correct_total_only():
+    tools = make_tools()
+    tools.call("check_pass_through", {"account_id": "10_AAAAAA"})        # sees 3,000 and 8,800
+    tools.seen_amounts = [a for a in tools.seen_amounts if a != 11800.0]
+    right = "It received $3,000 and $8,800, totaling $11,800."
+    wrong = "It received $3,000 and $8,800, totaling $12,900."
+    assert fact_check(fact_report(summary=right), tools)["grounded"]
+    assert fact_check(fact_report(summary=wrong), tools)["unsupported_amounts"] == [12900.0]
+
+
+def test_saying_it_is_not_strong_is_not_a_strong_claim():
+    tools = weak_tools()
+    tools.call("check_pass_through", {"account_id": "10_AAAAAA"})
+    for text in ["Paid out 20 hours later, which is longer than the 6-hour threshold for strong pass-through.",
+                 "Only 11% came in, which is insufficient for a strong pass-through signal.",
+                 "A cheque came in, which is not a typical laundering pattern."]:
+        cc = consistency_check(fact_report(mitigating_factors=[text]), tools)
+        assert cc["consistent"], cc["issues"]
+    for text in ["This is a strong pass-through.", "There is no loop, but a strong pass-through exists."]:
+        assert not consistency_check(fact_report(summary=text), tools)["consistent"]
+
+
+# ---------------------------------------------------------------- the rule behind the recommendations
+def test_code_rule_and_signal_comparison():
+    from src.agent.evaluate_agent import code_rule, compare_signals, rule_signals
+    assert code_rule({"evidence_summary": ["Alert amount: $1.", "LOOP FOUND: x"]}) == "escalate"
+    assert code_rule({"evidence_summary": ["NO LOOP: x", "WEAK PASS-THROUGH: y"]}) == "monitor"
+    alerts = alerts_df().assign(is_laundering=[1, 0], model_score=[0.9, 0.8])
+    edges = edges_df()
+    loader = lambda accounts: edges[edges["from_account_id"].isin(accounts)
+                                    | edges["to_account_id"].isin(accounts)]
+    signals = rule_signals(alerts, loader)
+    assert signals["money_loop"].tolist() == [True, False]       # at the earlier alert, no loop yet
+    row = compare_signals(alerts, signals).iloc[0]
+    assert row["alerts_flagged"] == 1 and row["laundering_if_flagged_%"] == 100.0
+    assert row["laundering_if_not_flagged_%"] == 0.0 and row["same_number_by_risk_score_%"] == 100.0
+
+
+# ---------------------------------------------------------------- evidence only, no recommendation
+def test_mistyped_account_is_an_error_not_a_finding():
+    # in the evaluation the model typed 15_80442C4990 for 15_80442C490 and was told
+    # the account "received no money"
+    tools = make_tools()
+    for name, args in [("check_pass_through", {"account_id": "10_AAAAAAA"}),
+                       ("get_counterparties", {"account_id": "10_AAAAAAA"}),
+                       ("check_money_loop", {"account_a": "10_AAAAAAA", "account_b": "20_BBBBBB"})]:
+        error = tools.call(name, args)["error"]
+        assert "No account '10_AAAAAAA'" in error and "10_AAAAAA " in error
+    assert tools.findings == {"money_loop": {}, "pass_through": {}}
+
+
+def test_consistency_flags_advice_in_new_reports_only():
+    tools = weak_tools()
+    new = {"summary": "This alert should be escalated.", "patterns": [], "mitigating_factors": [],
+           "key_facts": []}
+    assert "analyst's decision" in " ".join(consistency_check(new, tools)["issues"])
+    assert consistency_check(dict(new, recommendation="escalate"), tools)["consistent"]
+    assert consistency_check(dict(new, summary="One payment."), tools)["consistent"]
+
+
+def test_evaluation_works_without_recommendations():
+    from src.agent.evaluate_agent import eval_row, file_prefix, print_row, summarise
+    result = {"alert_id": "ALERT-000001", "report": {"summary": "x"}, "fact_check": {"grounded": True},
+              "consistency_check": {"consistent": False, "issues": ["y"]}, "fallback_used": False,
+              "agent_tool_calls": 4, "agent_tool_errors": 1, "tools_used": ["a"], "seconds": 10}
+    row = eval_row(result, 1)
+    print_row(1, 1, row)
+    out = summarise([row])
+    assert not any("escalate" in k or "rule" in k for k in out)
+    assert out["fact_check_pass_%"] == 100 and out["consistency_pass_%"] == 0
+    assert out["agent_tool_call_failure_%"] == 25
+    assert file_prefix("HI-Small", 42) == "hi_small" and file_prefix("HI-Small", 7) == "hi_small_seed7"
+
+
+def test_dashboard_shows_code_verdicts_and_escapes_dollars():
+    from app.agent_view import case_note, check_verdicts, md
+    result = {"model": "m", "report": {"summary": "Paid $5."}, "fact_check": {"grounded": True},
+              "evidence_summary": ["Alert amount: $5.", "NO LOOP: none.", "STRONG PASS-THROUGH: $9."]}
+    assert check_verdicts(result) == [("○", "NO LOOP: none."), ("●", "STRONG PASS-THROUGH: $9.")]
+    assert "STRONG PASS-THROUGH" in case_note(result) and "Suggests" not in case_note(result)
+    assert md("$5 and $9") == "\\$5 and \\$9"
+    old = {"report": {"summary": "x", "recommendation": "monitor"}, "fact_check": {"grounded": True}}
+    assert check_verdicts(old) == [] and "x" in case_note(old)
