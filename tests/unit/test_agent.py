@@ -504,6 +504,7 @@ def test_saying_it_is_not_strong_is_not_a_strong_claim():
     tools.call("check_pass_through", {"account_id": "10_AAAAAA"})
     for text in ["Paid out 20 hours later, which is longer than the 6-hour threshold for strong pass-through.",
                  "Only 11% came in, which is insufficient for a strong pass-through signal.",
+                 "The gap was too long to constitute a strong pass-through.",
                  "A cheque came in, which is not a typical laundering pattern."]:
         cc = consistency_check(fact_report(mitigating_factors=[text]), tools)
         assert cc["consistent"], cc["issues"]
@@ -572,3 +573,13 @@ def test_dashboard_shows_code_verdicts_and_escapes_dollars():
     assert md("$5 and $9") == "\\$5 and \\$9"
     old = {"report": {"summary": "x", "recommendation": "monitor"}, "fact_check": {"grounded": True}}
     assert check_verdicts(old) == [] and "x" in case_note(old)
+
+
+def test_absent_patterns_are_not_listed_as_found():
+    # 11 of the 20 reports in the second evaluation listed "No money loop" or similar as a pattern
+    report = dict(REPORT, patterns=REPORT["patterns"] + [
+        {"pattern": "No pass-through", "explanation": "x", "evidence_txn_ids": []}])
+    llm = ScriptedLLM([{"content": "DONE", "tool_calls": []},
+                       {"content": json.dumps(report), "tool_calls": []}])
+    result = Investigator(llm, make_tools()).investigate("ALERT-000001")
+    assert [p["pattern"] for p in result["report"]["patterns"]] == ["Loop"]

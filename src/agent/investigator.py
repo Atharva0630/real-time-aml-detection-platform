@@ -129,7 +129,7 @@ ABSENT_PATTERN = re.compile(r"^\W*(?:no|not|without|absence of|lack of)\b", re.I
 STRONG_PT = re.compile(r"\bstrong (?:evidence of )?pass[- ]through", re.I)
 # "longer than the 6-hour threshold for strong pass-through" does not claim a strong one
 NOT_STRONG = re.compile(r"\b(?:no|not|without|insufficient|lacks?|outside|longer than|more than|below|"
-                        r"rather than|short of|too (?:small|slow|late|low|weak))\b", re.I)
+                        r"rather than|short of|too (?:small|slow|late|long|low|weak))\b", re.I)
 WEAK_PT = re.compile(r"\b(?:weak|small|minor) (?:evidence of )?pass[- ]through"
                      r"|pass[- ]through (?:is|was) (?:only )?weak", re.I)
 MORE_THAN_HOURS = re.compile(r"\b(?:more|longer|over) than (\d+(?:\.\d+)?) hours", re.I)
@@ -426,7 +426,10 @@ class Investigator:
                       "mitigating_factors": [], "key_facts": [], "error": parse_error}
         for field in ("recommendation", "confidence"):        # not the agent's call to make
             report.pop(field, None)
-        for p in report.get("patterns", []):                  # the model sometimes repeats IDs
+        # Told to list only patterns it found, the model still adds "No money loop" and similar
+        report["patterns"] = [p for p in report.get("patterns", [])
+                              if not ABSENT_PATTERN.search(str(p.get("pattern", "")))]
+        for p in report["patterns"]:                          # the model sometimes repeats IDs
             p["evidence_txn_ids"] = list(dict.fromkeys(map(str, p.get("evidence_txn_ids", []))))
 
         return {

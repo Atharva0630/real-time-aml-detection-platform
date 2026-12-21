@@ -4,7 +4,7 @@
 
 Explainable anti-money-laundering (AML) detection on IBM's synthetic AML transactions dataset (HI-Small, 5.08 million transactions). The pipeline ingests and validates raw transactions, builds leakage-safe behavioural features, scores every transaction with XGBoost, explains each alert with SHAP reason codes, turns scores into a 0-100 risk score with High/Medium/Low tiers, and serves the alerts in a Streamlit investigation dashboard with case management.
 
-> **Status (December 2026):** the batch pipeline, risk scoring and dashboard work end to end on HI-Small. An AI investigation assistant is experimental. Graph features, streaming (Kafka), orchestration (Airflow) and Docker are planned and not built yet; see [Roadmap](#roadmap).
+> **Status (December 2026):** the batch pipeline, risk scoring and dashboard work end to end on HI-Small. An AI investigation assistant is experimental. Streaming (Kafka), orchestration (Airflow) and Docker are planned and not built yet; see [Roadmap](#roadmap).
 >
 > This is an educational prototype on synthetic data, not a certified AML compliance system.
 
@@ -32,7 +32,9 @@ A random model scores a PR-AUC equal to the laundering rate (about 0.001), so XG
 **Findings**
 
 - **Payment format is a shortcut in this dataset.** ACH carries 834 of the 956 laundering cases in the test period (87%), and `payment_format` is the largest SHAP driver. Without it, XGBoost still reaches PR-AUC 0.276 from behavioural features alone.
-- **Known gap:** at the validation-chosen threshold, XGBoost catches **0 of the 122 non-ACH laundering cases**. Graph features are the planned fix.
+- **Known gap:** at the validation-chosen threshold, XGBoost catches **0 of the 122 non-ACH laundering cases**. Graph features were the planned fix, but the training and validation data suggest they would not help:
+  - About 91% of non-ACH laundering is payments sent by 15 very large hub accounts, out of about 416,000 accounts (more than 5,000 outgoing payments each in 8 days). Only about 0.14% of those hubs' payments are laundering.
+  - Within the hubs, none of 14 signals separates laundering from ordinary payments, including amount, timing, repeat payments and how connected the receiver is within two hops. Every AUC was between 0.45 and 0.53, where 0.5 is a coin toss. Each signal was tested on its own, so a combination could still hold something.
 - Pattern features (fan-in, fan-out, pass-through, cycles) raised XGBoost's PR-AUC from 0.373 to 0.400 and top-1% recall from 71.2% to 74.7%.
 - The most common top reasons among the 605 test alerts are "first payment between these two accounts" (387) and "dormant sender suddenly active" (148).
 - Probabilities are calibrated on validation with isotonic regression; in the top bin the model predicted 72.5% laundering against 72.4% actual on the test period.
@@ -65,6 +67,16 @@ The first version also recommended escalate, monitor or close. It was tested on 
 - **What changed:** the assistant no longer recommends an action. The risk score ranks alerts, the assistant summarises evidence, and the analyst decides.
 - The usual unsupported claim was calling activity "normal" when no tool measured that.
 - The test-period figures were not used to change any model or threshold.
+
+**Second evaluation.** The version without recommendations was tested on 20 different High-tier alerts:
+
+| Measure | First version | Second version |
+|---|---:|---:|
+| Every transaction ID and amount matches the data | 20 of 20 | 20 of 20 |
+| Passes the automatic consistency check | 10 of 20 | 20 of 20 |
+| No wrong or unsupported statement found when read in full | not done | 14 of 20 |
+
+The automatic check cannot see every mistake. The typical one left is a wrong label, such as calling several payments from one account "fan-in from many accounts". The assistant stays experimental, and its reports need checking against the transactions.
 
 ## How it works
 
@@ -223,8 +235,8 @@ Raw data, Parquet files, trained models, case databases and AI reports are git-i
 - [x] 0-100 risk score, tiers, calibrated probability and alerts table
 - [x] Streamlit dashboard with case management
 - [x] Unit tests (pytest)
-- [x] AI investigation assistant: evaluated on 20 alerts (useful for summaries, not for decisions)
-- [ ] Graph features to catch non-ACH laundering
+- [x] AI investigation assistant: evaluated on 2 x 20 alerts (useful for summaries, not for decisions)
+- [x] Checked whether graph features could catch non-ACH laundering (unlikely, see Findings)
 - [ ] Anomaly detection (Isolation Forest)
 - [ ] Streaming ingestion with Apache Kafka
 - [ ] Orchestration with Apache Airflow
