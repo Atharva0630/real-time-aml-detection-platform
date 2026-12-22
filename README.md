@@ -4,7 +4,7 @@
 
 Explainable anti-money-laundering (AML) detection on IBM's synthetic AML transactions dataset (HI-Small, 5.08 million transactions). The pipeline ingests and validates raw transactions, builds leakage-safe behavioural features, scores every transaction with XGBoost, explains each alert with SHAP reason codes, turns scores into a 0-100 risk score with High/Medium/Low tiers, and serves the alerts in a Streamlit investigation dashboard with case management.
 
-> **Status (December 2026):** the batch pipeline, risk scoring and dashboard work end to end on HI-Small. The same model also scores payments live from Kafka and raises the same alerts. An AI investigation assistant is experimental. Orchestration (Airflow) and a Docker image for the dashboard are planned; see [Roadmap](#roadmap).
+> **Status (December 2026):** the batch pipeline, risk scoring and dashboard work end to end on HI-Small. The same model also scores payments live from Kafka and raises the same alerts. An AI investigation assistant is experimental. Airflow rebuilds the batch pipeline from the raw CSV in Docker and checks every stage. A Docker image for the dashboard is planned; see [Roadmap](#roadmap).
 >
 > This is an educational prototype on synthetic data, not a certified AML compliance system.
 
@@ -35,7 +35,8 @@ A random model scores a PR-AUC equal to the laundering rate (about 0.001), so XG
 - **Known gap:** at the validation-chosen threshold, XGBoost catches **0 of the 122 non-ACH laundering cases**. Graph features were the planned fix, but the training and validation data suggest they would not help:
   - About 91% of non-ACH laundering is payments sent by 15 very large hub accounts, out of about 416,000 accounts (more than 5,000 outgoing payments each in 8 days). Only about 0.14% of those hubs' payments are laundering.
   - Within the hubs, none of 14 signals separates laundering from ordinary payments, including amount, timing, repeat payments and how connected the receiver is within two hops. Every AUC was between 0.45 and 0.53, where 0.5 is a coin toss. Each signal was tested on its own, so a combination could still hold something.
-- Pattern features (fan-in, fan-out, pass-through, cycles) raised XGBoost's PR-AUC from 0.373 to 0.400 and top-1% recall from 71.2% to 74.7%.
+- Pattern features (fan-in, fan-out, pass-through, cycles) raised XGBoost's PR-AUC from 0.373 to 0.400 and top-1% recall from 71.2% to 74.7%. Each number comes from one training run; see the next point.
+- **One training run is not exact to the third decimal.** Rebuilt in Docker on Linux with the same data, seed and package versions, XGBoost reaches PR-AUC 0.390 with all features and 0.312 without `payment_format`, against 0.400 and 0.276 above. Only the random rows and columns each tree samples differ ([Orchestration with Airflow](#orchestration-with-airflow)). Gaps of 0.01 to 0.04 are therefore within training noise, and that includes the 0.027 gain from pattern features. Training with several seeds would show how large the noise is.
 - The most common top reasons among the 605 test alerts are "first payment between these two accounts" (387) and "dormant sender suddenly active" (148).
 - Probabilities are calibrated on validation with isotonic regression; in the top bin the model predicted 72.5% laundering against 72.4% actual on the test period.
 
@@ -231,13 +232,88 @@ python -m src.streaming.check_alerts      # every live alert, after stream_score
 
 To replay from the beginning, empty the topic first: `docker compose down`, then start Kafka and create the topic again.
 
+### Orchestration with Airflow
+
+An Airflow DAG, `aml_batch_pipeline`, rebuilds the whole batch pipeline from the raw CSV in a clean Linux container and checks each stage against the results in this repository.
+
+```mermaid
+flowchart LR
+    P[prepare] --> I[ingest] --> CI{check} --> F[features] --> CF{check} --> T[train] --> CM{check}
+    CM --> E[explain] --> S[score] --> CR{check} --> R[report]
+```
+
+- **A check after each stage.** Data is checked against this repository: row counts after ingestion and after the split, and every feature value against `data/features` (when that folder exists). Models, tiers, alerts, reasons and global SHAP importance are checked against an earlier Docker run saved in `outputs/docker_reference/` (see below). Each comparison is `same`, `close` (small differences within the tolerances in `src/pipeline/checks.py`) or `different`. A `different` stops the run.
+- **The project's data and results are never overwritten.** The project folder is mounted read-only. Each run works in its own folder in a Docker volume and writes only its report to `outputs/airflow/<run>/` (git-ignored).
+- **The same package versions as `requirements.txt`.** The image has a separate Python environment for the pipeline (`airflow/requirements-pipeline.txt`), so Airflow's packages and the pipeline's do not mix.
+- **Started by hand.** The data does not change, so the DAG has no schedule.
+- **Streaming stays outside Airflow.** The live scorer runs until it is stopped; Airflow is for jobs that start and finish.
+- **Local setup only.** `airflow standalone` runs Airflow's services in one container with a SQLite database, reachable from this computer only.
+
+A run needs about 6 GB of free memory in Docker: building the features and training the models each peak at about 4.6 GB. The `prepare` task stops a run at the start when less is free. On Windows, Docker Desktop gets its memory from WSL, by default half of the computer's memory. To give it 12 GB, create `%UserProfile%\.wslconfig` with:
+
+```ini
+[wsl2]
+memory=12GB
+```
+
+Then run `wsl --shutdown` and start Docker Desktop again.
+
+```bash
+docker compose up -d --build --wait airflow     # the first build takes a few minutes
+docker exec aml-airflow cat /opt/airflow/simple_auth_manager_passwords.json.generated
+```
+
+Open http://localhost:8080, log in as `admin` with the password shown, open `aml_batch_pipeline` and press **Trigger**. The run's report is saved to `outputs/airflow/<run>/report.md`.
+
+**Results of four runs on the laptop** (12 CPUs, 12 GB for Docker):
+
+| Step | Time | Peak memory |
+|---|---:|---:|
+| CSV to Parquet | 26 s | 0.6 GB |
+| Features and split | 1 min 43 s | 4.5 GB |
+| Train models | 4 min 36 s | 4.5 GB |
+| SHAP reason codes | 4 s | 1.2 GB |
+| Risk scores and alerts | 11 s | 1.7 GB |
+| **Whole run** | **about 7 minutes** | |
+
+| Check | Result |
+|---|---|
+| Rows after ingestion and after the split | same as published in all four runs |
+| Feature values against `data/features` | 172,626,058 compared, all identical, in all four runs |
+| Models, tiers, 9,199 alerts and their reasons | identical between Docker runs: run 4 against run 3 (the reference), and run 2's models against run 1's |
+| Logistic Regression, Docker against the published (Windows) models | identical with all features; without `payment_format` 8,697 instead of 8,699 payments flagged |
+| XGBoost, Docker against the published (Windows) models | different trees, see below |
+
+| XGBoost on the test period | Windows (published) | Docker (Linux) |
+|---|---:|---:|
+| PR-AUC, all features | 0.400 | 0.390 |
+| Recall at the validation threshold | 37.6% | 41.2% |
+| PR-AUC, without `payment_format` | 0.276 | 0.312 |
+| High tier: payments, laundering | 931, 405 | 1,301, 443 |
+| Alerts (High and Medium) | 9,596 | 9,199 |
+| Published alerts also in the Docker alerts | | 83.9% |
+
+The rest of this README, the dashboard and the AI assistant's evaluation use the published Windows results.
+
+**Why models are checked against a Docker run, not the published results.** XGBoost picks random rows and columns for each tree (`subsample=0.8`, `colsample_bytree=0.8`). With the same seed, those picks differ between Windows and Linux, so the trees differ too. Training is repeatable on each system: retraining on the Windows laptop gives the published models to the last digit, and two Docker runs give identical models. The report therefore also compares each run with the published Windows results, for information only. The reference in `outputs/docker_reference/` was made on an x86-64 laptop with 12 CPUs; another kind of computer may give slightly different models.
+
+To make a run the Docker reference, copy its results into the repository and commit them:
+
+```bash
+robocopy outputs\airflow\<run>\docker_reference outputs\docker_reference
+```
+
+Without a reference, the model and alert checks are skipped and the report says so.
+
+`docker compose stop airflow` stops Airflow and keeps its history. `docker compose --profile airflow down -v` deletes the container, the run history and the run folders.
+
 ### Tests
 
 ```bash
 python -m pytest
 ```
 
-Unit tests cover ingestion, features, model training, reason codes, risk scoring, the dashboard's data layer and the AI assistant's tools.
+Unit tests cover ingestion, features, model training, reason codes, risk scoring, the dashboard's data layer, the AI assistant's tools, streaming, and the Airflow DAG and its checks (without Airflow installed).
 
 ## Repository structure
 
@@ -252,6 +328,7 @@ real-time-aml-detection-platform/
 │   └── 04_baseline_results.ipynb    results and findings
 ├── outputs/
 │   ├── alerts/           alerts table with reasons
+│   ├── docker_reference/ results of a Docker run, which Airflow runs are checked against
 │   ├── figures/          SHAP global importance chart
 │   ├── metrics/          model, alert-budget, payment-format and tier results
 │   └── reports/          alerts with top SHAP reasons
@@ -266,10 +343,11 @@ real-time-aml-detection-platform/
 │   ├── schema/           Kafka message format and validation
 │   ├── producers/        replays past payments into Kafka
 │   ├── streaming/        live features, live scoring and the live-vs-batch checks
+│   ├── pipeline/         Airflow tasks: run folders, pipeline steps and checks
 │   └── graph/            placeholder
 ├── tests/unit/           pytest unit tests
-├── airflow/dags/         placeholder for planned orchestration
-├── docker-compose.yml    single Kafka broker for local use
+├── airflow/              Airflow image (Dockerfile, pipeline packages) and dags/
+├── docker-compose.yml    Kafka broker and Airflow for local use
 ├── requirements.txt
 └── run_dashboard.bat     Windows launcher for the dashboard
 ```
@@ -291,7 +369,7 @@ Raw data, Parquet files, trained models, case databases and AI reports are git-i
 - [x] Checked whether graph features could catch non-ACH laundering (unlikely, see Findings)
 - [ ] Anomaly detection (Isolation Forest)
 - [x] Streaming with Apache Kafka: replay, live features, live scoring and a live dashboard view
-- [ ] Orchestration with Apache Airflow
+- [x] Orchestration with Apache Airflow: rebuilds the batch pipeline from the raw CSV in Docker, with a check after each stage
 - [ ] Docker image for the dashboard
 - [ ] Run on the HI-Large dataset
 

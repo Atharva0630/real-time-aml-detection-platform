@@ -1,6 +1,13 @@
-# One Kafka broker for local development. It is reachable from this computer only.
-#   docker compose up -d        start
-#   docker compose down         stop and delete all messages
+# Local services. Both are reachable from this computer only.
+#
+# Kafka (streaming):
+#   docker compose up -d                          start Kafka
+#   docker compose down                           stop and delete all messages
+#
+# Airflow (batch pipeline, README "Orchestration with Airflow"); not started by
+# "docker compose up" because a run needs about 6 GB of memory:
+#   docker compose up -d --build --wait airflow   build the image (first time) and start
+#   docker compose stop airflow                   stop; run history and logs are kept
 services:
   kafka:
     image: apache/kafka:4.3.2
@@ -30,3 +37,43 @@ services:
       timeout: 10s
       retries: 12
       start_period: 20s
+
+  airflow:
+    profiles: ["airflow"]
+    build: ./airflow
+    image: aml-airflow:3.4.1
+    container_name: aml-airflow
+    # API server, scheduler, DAG processor and triggerer in one container, with a
+    # SQLite database: Airflow's setup for local use, not for production.
+    command: standalone
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      AIRFLOW__CORE__EXECUTOR: LocalExecutor
+      AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+      AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "false"
+      # Signs the tokens tasks use to talk to the API server. The port is only open
+      # to this computer; set AIRFLOW_JWT_SECRET in a .env file to use your own.
+      AIRFLOW__API_AUTH__JWT_SECRET: ${AIRFLOW_JWT_SECRET:-local-only-aml-airflow-secret}
+      AML_PROJECT_DIR: /opt/project
+      AML_REPORTS_DIR: /opt/airflow-reports
+    volumes:
+      - ./airflow/dags:/opt/airflow/dags:ro
+      # The project, read-only: raw data, code and the published results to check against
+      - .:/opt/project:ro
+      # Each run's report and metrics, written to outputs/airflow/ in the project
+      - ./outputs/airflow:/opt/airflow-reports
+      # Airflow's database, logs and generated login password
+      - airflow-home:/opt/airflow
+      # Run folders (about 1 GB each), kept out of the project folder
+      - pipeline-runs:/opt/runs
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8080/api/v2/monitor/health"]
+      interval: 15s
+      timeout: 10s
+      retries: 20
+      start_period: 60s
+
+volumes:
+  airflow-home:
+  pipeline-runs:

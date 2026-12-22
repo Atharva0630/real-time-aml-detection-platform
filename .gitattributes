@@ -1,0 +1,3 @@
+# Keep Linux line endings for files used inside the Airflow image
+airflow/Dockerfile text eol=lf
+airflow/requirements-pipeline.txt text eol=lf
