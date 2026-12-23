@@ -5,11 +5,12 @@ Built as plain dictionaries so they can be unit-tested without a browser.
 Every chart has tooltips; tier colours always come with a legend/label.
 """
 
-from app.theme import NEUTRAL, SERIES, TIER_COLOR
+from app.theme import FAINT, NEUTRAL, SERIES, SURFACE, TEXT, TEXT_SECONDARY, TIER_COLOR
 
 # Alerts are only ever High or Medium, so Low would be an unused legend entry
 TIER_SCALE = {"domain": ["High", "Medium"], "range": [TIER_COLOR["High"], TIER_COLOR["Medium"]]}
-AXIS = {"grid": True, "gridOpacity": 0.35, "domain": False, "tickSize": 0,
+AXIS = {"grid": True, "gridColor": FAINT, "gridOpacity": 0.35, "domain": False, "tickSize": 0,
+        "labelColor": TEXT_SECONDARY, "titleColor": TEXT_SECONDARY,
         "labelPadding": 6, "titlePadding": 10}
 
 
@@ -28,7 +29,7 @@ def alerts_over_time(per_hour):
     return {
         "data": {"values": _records(per_hour)},
         "mark": {"type": "bar", "cornerRadiusTopLeft": 2, "cornerRadiusTopRight": 2,
-                 "stroke": "white", "strokeWidth": 0.5},
+                 "stroke": SURFACE, "strokeWidth": 0.5},
         "encoding": {
             # the time unit makes each bar one hour wide; without it bars are thin lines
             "x": {"field": "hour", "type": "temporal", "timeUnit": "yearmonthdatehours", "title": None,
@@ -46,11 +47,14 @@ def alerts_over_time(per_hour):
     }
 
 
-def horizontal_bars(df, category, value, title=None, color=SERIES[0], value_format=",.0f"):
+def horizontal_bars(df, category, value, title=None, color=SERIES[0], value_format=",.0f", ticks=6):
     """Simple ranked horizontal bars with value labels."""
+    top = float(df[value].max()) if len(df) else 0
+    room = {"scale": {"domain": [0, top * 1.12], "nice": False}} if top > 0 else {}    # for the labels
     base = {"y": {"field": category, "type": "nominal", "sort": "-x", "title": None,
                   "axis": {**AXIS, "grid": False, "labelLimit": 320}},
-            "x": {"field": value, "type": "quantitative", "title": title, "axis": AXIS}}
+            "x": {"field": value, "type": "quantitative", "title": title,
+                  "axis": {**AXIS, "tickCount": ticks}, **room}}
     return {
         "data": {"values": _records(df)},
         "layer": [
@@ -58,7 +62,7 @@ def horizontal_bars(df, category, value, title=None, color=SERIES[0], value_form
              "encoding": {**base, "tooltip": [{"field": category, "title": category.replace("_", " ")},
                                                {"field": value, "format": value_format,
                                                 "title": value.replace("_", " ")}]}},
-            {"mark": {"type": "text", "align": "left", "dx": 4, "color": "#808080"},
+            {"mark": {"type": "text", "align": "left", "dx": 4, "color": TEXT_SECONDARY},
              "encoding": {**base, "text": {"field": value, "format": value_format}}},
         ],
         "height": {"step": 28},
@@ -72,11 +76,12 @@ def tier_by_format(alerts_by_fmt):
     long = long[long["alerts"] > 0]
     return {
         "data": {"values": _records(long)},
-        "mark": {"type": "bar", "cornerRadiusEnd": 3, "stroke": "white", "strokeWidth": 1},
+        "mark": {"type": "bar", "cornerRadiusEnd": 3, "stroke": SURFACE, "strokeWidth": 1},
         "encoding": {
             "y": {"field": "payment_format", "type": "nominal", "sort": "-x", "title": None,
                   "axis": {**AXIS, "grid": False}},
-            "x": {"field": "alerts", "type": "quantitative", "title": "Alerts", "axis": AXIS},
+            "x": {"field": "alerts", "type": "quantitative", "title": "Alerts",
+                  "axis": {**AXIS, "tickCount": 6}},
             "color": {"field": "risk_tier", "type": "nominal", "title": "Tier",
                       "scale": TIER_SCALE, "legend": {"orient": "top"}},
             "tooltip": [{"field": "payment_format", "title": "Payment format"},
@@ -96,7 +101,7 @@ def reason_impacts(reasons):
 def network(nodes, links, eval_mode=False):
     """Account network: lines for money flows, circles for accounts."""
     link_color = {"condition": {"test": "datum.is_alert_pair", "value": TIER_COLOR["High"]},
-                  "value": NEUTRAL}
+                  "value": FAINT}
     link_tooltip = [{"field": "from_account_id", "title": "From"},
                     {"field": "to_account_id", "title": "To"},
                     {"field": "transactions", "title": "Transactions"},
@@ -108,7 +113,7 @@ def network(nodes, links, eval_mode=False):
         link_tooltip.append({"field": "laundering", "title": "Laundering transactions (eval)"})
     role_scale = {"domain": ["Sender", "Receiver", "Sender = Receiver", "Shared counterparty",
                              "Sender's counterparty", "Receiver's counterparty"],
-                  "range": [SERIES[0], SERIES[1], SERIES[0], SERIES[2], "#b3b3b3", "#b3b3b3"]}
+                  "range": [SERIES[0], SERIES[1], SERIES[0], SERIES[2], NEUTRAL, NEUTRAL]}
     xy = {"x": {"field": "x", "type": "quantitative", "axis": None,
                 "scale": {"domain": [-2.4, 2.4]}},
           "y": {"field": "y", "type": "quantitative", "axis": None,
@@ -127,7 +132,7 @@ def network(nodes, links, eval_mode=False):
                           "opacity": {"value": 0.75},
                           "tooltip": link_tooltip}},
             {"data": {"values": _records(nodes)},
-             "mark": {"type": "circle", "stroke": "white", "strokeWidth": 2, "opacity": 1},
+             "mark": {"type": "circle", "stroke": SURFACE, "strokeWidth": 2, "opacity": 1},
              "encoding": {**xy,
                           "size": {"field": "connections", "type": "quantitative",
                                    "scale": {"range": [140, 700]}, "legend": None},
@@ -138,7 +143,8 @@ def network(nodes, links, eval_mode=False):
                                       {"field": "connections", "title": "Links shown"}]}},
             {"data": {"values": _records(nodes[nodes["role"].isin(
                 ["Sender", "Receiver", "Sender = Receiver"])])},
-             "mark": {"type": "text", "dy": -18, "fontWeight": "bold", "fontSize": 11},
+             "mark": {"type": "text", "dy": -18, "fontWeight": "bold", "fontSize": 11,
+                      "color": TEXT},
              "encoding": {**xy, "text": {"field": "role"}}},
         ],
         "height": 420,
@@ -155,7 +161,7 @@ def timeline(rows, alert_txn_id):
     return {
         "data": {"values": _records(data)},
         "layer": [
-            {"mark": {"type": "point", "filled": True, "size": 70, "stroke": "white", "strokeWidth": 1},
+            {"mark": {"type": "point", "filled": True, "size": 70, "stroke": SURFACE, "strokeWidth": 1},
              "encoding": {**enc,
                           "color": {"field": "direction", "type": "nominal", "title": None,
                                     "scale": {"domain": ["Paid out", "Received", "Self-transfer"],
@@ -192,7 +198,7 @@ def budget_curve(curve, marks=(0.1, 1.0)):
                              {"field": "alerts", "title": "Alerts", "format": ","},
                              {"field": "laundering_caught_%", "title": "Caught %", "format": ".1f"}]}},
             {"data": {"values": [{"x": m, "label": f"{m:g}% budget"} for m in marks]},
-             "mark": {"type": "rule", "strokeDash": [4, 4], "color": "#808080"},
+             "mark": {"type": "rule", "strokeDash": [4, 4], "color": NEUTRAL},
              "encoding": {"x": {"field": "x", "type": "quantitative"},
                           "tooltip": [{"field": "label", "title": "Marker"}]}},
         ],
@@ -205,11 +211,11 @@ def calibration(table):
     return {
         "layer": [
             {"data": {"values": [{"p": 0, "a": 0}, {"p": 1, "a": 1}]},
-             "mark": {"type": "line", "strokeDash": [4, 4], "color": "#b3b3b3"},
+             "mark": {"type": "line", "strokeDash": [4, 4], "color": NEUTRAL},
              "encoding": {"x": {"field": "p", "type": "quantitative"},
                           "y": {"field": "a", "type": "quantitative"}}},
             {"data": {"values": _records(table)},
-             "mark": {"type": "point", "filled": True, "color": SERIES[0], "stroke": "white",
+             "mark": {"type": "point", "filled": True, "color": SERIES[0], "stroke": SURFACE,
                       "strokeWidth": 2},
              "encoding": {
                  "x": {"field": "avg_est_probability", "type": "quantitative",

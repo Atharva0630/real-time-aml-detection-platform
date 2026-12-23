@@ -27,6 +27,8 @@ from app.cases import (  # noqa: E402
 DATASET = "HI-Small"
 BATCH, LIVE = "Batch pipeline", "Live stream"
 PAGES = ["Overview", "Live monitor", "Alert queue", "Investigation", "Model performance", "About"]
+PAGE_ICON = {"Overview": "dashboard", "Live monitor": "monitoring", "Alert queue": "notifications",
+             "Investigation": "search", "Model performance": "analytics", "About": "info"}
 
 st.set_page_config(page_title="AML Monitoring", page_icon="🛡️", layout="wide",
                    initial_sidebar_state="expanded")
@@ -55,7 +57,7 @@ def get_agent(model):
     return build_default(DATASET, model, PROJECT_ROOT)
 
 
-@st.cache_data(show_spinner="Looking up account activity…")
+@st.cache_data(show_spinner=False)          # the page shows its own loader
 def load_edges(features_dir, accounts):
     return d.load_account_edges(features_dir, accounts)
 
@@ -81,9 +83,9 @@ st.session_state.setdefault("page", PAGES[0])
 st.session_state.setdefault("source", BATCH)
 
 with st.sidebar:
-    st.markdown("### 🛡️ AML Monitoring")
-    st.caption("Explainable detection & investigation")
-    page = st.radio("Navigate", PAGES, key="page", label_visibility="collapsed")
+    st.markdown(theme.brand(), unsafe_allow_html=True)
+    page = st.radio("Navigate", PAGES, key="page", label_visibility="collapsed",
+                    format_func=lambda p: f":material/{PAGE_ICON[p]}: {p}")
     st.divider()
     source = st.radio("Alerts from", [BATCH, LIVE], key="source",
                       help="Which alerts the overview, the queue and the investigation pages show. "
@@ -111,7 +113,15 @@ if not evaluation_mode:
 
 
 def chart(spec):
-    st.vega_lite_chart(spec=spec, width="stretch")
+    # transparent, so the panel behind the chart shows through
+    st.vega_lite_chart(spec={"background": "transparent", **spec}, width="stretch")
+
+
+def panel(name, height="content"):
+    """A card for a chart and its title. The name must be unique on the page.
+
+    height="stretch" makes cards that stand side by side equally tall."""
+    return st.container(key=f"panel_{name}", height=height)
 
 
 # ---------------------------------------------------------------- pages
@@ -129,23 +139,25 @@ def page_overview():
         ("Open cases", f"{k['open_cases']:,}", "New · In review · Escalated"),
     ]), unsafe_allow_html=True)
 
-    st.subheader("Alerts over time")
-    chart(charts.alerts_over_time(d.alerts_per_hour(alerts)))
+    with panel("time"):
+        st.subheader("Alerts over time")
+        chart(charts.alerts_over_time(d.alerts_per_hour(alerts)))
 
-    left, right = st.columns(2, gap="large")
-    with left:
+    left, right = st.columns(2, gap="small")
+    with left, panel("format", height="stretch"):
         st.subheader("By payment format")
         chart(charts.tier_by_format(d.alerts_by_format(alerts)))
-    with right:
+    with right, panel("reasons", height="stretch"):
         st.subheader("Most common top reason")
         reasons = d.top_reasons(alerts)
         if not reasons.empty:
             chart(charts.horizontal_bars(reasons, "label", "alerts", title="Alerts"))
 
-    st.subheader("Case status")
     status_counts = (alerts["status"].value_counts().reindex(STATUSES, fill_value=0)
                      .rename_axis("status").reset_index(name="alerts"))
-    chart(charts.horizontal_bars(status_counts, "status", "alerts", title="Alerts"))
+    with panel("cases"):
+        st.subheader("Case status")
+        chart(charts.horizontal_bars(status_counts, "status", "alerts", title="Alerts"))
 
     if evaluation_mode and not live and out["risk_tiers"] is not None:
         st.subheader("How the tiers performed (evaluation)")
@@ -168,7 +180,7 @@ def live_panel():
         return
     color = STATUS_COLOR.get(status, theme.NEUTRAL)
     clock = pd.Timestamp(stats["payment_time"]) if stats.get("payment_time") else None
-    st.markdown(f'<span class="badge" style="color:{color}">● {status}</span>'
+    st.markdown(theme.status_badge(status, color, running=status == "Running") +
                 f'&nbsp;&nbsp;<span class="muted">{note}</span>', unsafe_allow_html=True)
     st.markdown(theme.kpi_cards([
         ("Payment time", f"{clock:%d %b %H:%M}" if clock is not None else "–", "clock of the replayed payments"),
@@ -182,8 +194,9 @@ def live_panel():
         st.caption("No alerts yet.")
         return
 
-    st.subheader("Alerts over time")
-    chart(charts.alerts_over_time(d.alerts_per_hour(found)))
+    with panel("live_time"):
+        st.subheader("Alerts over time")
+        chart(charts.alerts_over_time(d.alerts_per_hour(found)))
 
     head, switch = st.columns([3, 1])
     head.subheader("Newest alerts")
@@ -255,6 +268,8 @@ def page_queue():
             "risk_score": st.column_config.ProgressColumn(
                 "Risk score", min_value=99.0, max_value=100.0, format="%.2f"),
             "est_probability": st.column_config.NumberColumn("Probability", format="percent"),
+            "status": st.column_config.TextColumn("Status"),
+            "payment_format": st.column_config.TextColumn("Format"),
             "timestamp": st.column_config.DatetimeColumn("Time", format="D MMM YYYY, HH:mm"),
             "amount_usd": st.column_config.NumberColumn("Amount (USD)", format="dollar"),
             "from_account_id": st.column_config.TextColumn("From", width=150),
@@ -280,7 +295,9 @@ def page_investigation():
     current = st.session_state.get("alert_id", ids[0])
     if current not in ids:
         current = ids[0]
-    choice = st.selectbox("Alert", ids, index=ids.index(current), format_func=_alert_label)
+    labels = _alert_labels(alerts)
+    choice = st.selectbox("Alert", ids, index=ids.index(current),
+                          format_func=lambda i: labels.get(i, i))
     st.session_state["alert_id"] = choice
     alert = alerts[alerts["alert_id"] == choice].iloc[0]
 
@@ -297,6 +314,17 @@ def page_investigation():
         ("Time", f"{pd.Timestamp(alert['timestamp']):%d %b %H:%M}",
          f"{pd.Timestamp(alert['timestamp']):%A}"),
     ]), unsafe_allow_html=True)
+
+    edges = None
+    if paths["features_dir"].exists():
+        accounts = (alert["from_account_id"], alert["to_account_id"])
+        opened = st.session_state.setdefault("opened_accounts", set())
+        slot = st.empty()
+        if accounts not in opened:              # already read: nothing to wait for
+            slot.markdown(theme.network_loader("Tracing connected accounts…"), unsafe_allow_html=True)
+        edges = load_edges(str(paths["features_dir"]), accounts)
+        opened.add(accounts)
+        slot.empty()
 
     tab_why, tab_net, tab_time, tab_ai, tab_case = st.tabs(
         ["Why flagged", "Account network", "Sender timeline", "AI investigation", "Case"])
@@ -316,17 +344,13 @@ def page_investigation():
                             unsafe_allow_html=True)
         with right:
             if not reasons.empty:
-                chart(charts.reason_impacts(reasons))
+                with panel("impacts"):
+                    chart(charts.reason_impacts(reasons))
         st.markdown('<p class="muted">A high risk score means <b>worth reviewing</b>, '
                     'not proof of money laundering.</p>', unsafe_allow_html=True)
         if evaluation_mode and "is_laundering" in alert:
             label = "Laundering" if int(alert["is_laundering"]) == 1 else "Not laundering"
             st.info(f"Evaluation label: **{label}**")
-
-    edges = None
-    if paths["features_dir"].exists():
-        edges = load_edges(str(paths["features_dir"]),
-                           (alert["from_account_id"], alert["to_account_id"]))
 
     with tab_net:
         if edges is None:
@@ -337,7 +361,8 @@ def page_investigation():
             max_n = c2.slider("Counterparties per account", 3, 20, 10)
             nodes, links = d.ego_network(edges, alert["from_account_id"], alert["to_account_id"],
                                          alert["timestamp"], max_n, include_after)
-            chart(charts.network(nodes, links, evaluation_mode))
+            with panel("network"):
+                chart(charts.network(nodes, links, evaluation_mode))
             st.markdown('<p class="muted">Red line = the alerted payment. Dashed line = money '
                         'flows both ways between two accounts (a loop). Thicker = more '
                         'transactions. Hover for details.</p>', unsafe_allow_html=True)
@@ -352,7 +377,8 @@ def page_investigation():
             if rows.empty:
                 st.info("No other activity for this sender in that window.")
             else:
-                chart(charts.timeline(rows, alert["txn_id"]))
+                with panel("timeline"):
+                    chart(charts.timeline(rows, alert["txn_id"]))
                 st.markdown('<p class="muted">Ringed point = the alerted payment. Money received '
                             'shortly before a large payment out can indicate pass-through.</p>',
                             unsafe_allow_html=True)
@@ -384,7 +410,13 @@ def page_investigation():
             st.markdown(f"**Other alerts on these accounts:** {len(rel)}")
             if not rel.empty:
                 st.dataframe(rel[["alert_id", "risk_tier", "risk_score", "status", "timestamp"]],
-                             hide_index=True, width="stretch")
+                             hide_index=True, width="stretch", column_config={
+                                 "alert_id": st.column_config.TextColumn("Alert"),
+                                 "risk_tier": st.column_config.TextColumn("Tier"),
+                                 "risk_score": st.column_config.NumberColumn("Risk score", format="%.2f"),
+                                 "status": st.column_config.TextColumn("Status"),
+                                 "timestamp": st.column_config.DatetimeColumn("Time", format="D MMM, HH:mm"),
+                             })
 
 
 def render_ai_tab(choice, alert):
@@ -462,10 +494,12 @@ def render_ai_tab(choice, alert):
     st.caption("AI output can be wrong. The assistant summarises evidence; it does not judge whether an alert is laundering.")
 
 
-def _alert_label(alert_id):
-    row = alerts.loc[alerts["alert_id"] == alert_id].iloc[0]
-    return (f"{alert_id} · {theme.TIER_ICON.get(row['risk_tier'], '')} {row['risk_tier']} · "
-            f"{row['risk_score']:.2f} · {row['payment_format']} ${row['amount_usd']:,.0f}")
+def _alert_labels(df):
+    """Dropdown text for every alert, built in one pass: a lookup per alert took seconds."""
+    return {i: f"{i} · {theme.TIER_ICON.get(tier, '')} {tier} · {score:.2f} · {fmt} ${amount:,.0f}"
+            for i, tier, score, fmt, amount in zip(
+                df["alert_id"], df["risk_tier"], df["risk_score"],
+                df["payment_format"], df["amount_usd"])}
 
 
 def page_performance():
@@ -482,24 +516,25 @@ def page_performance():
         ]), unsafe_allow_html=True)
 
     scored = out["scored"]
-    left, right = st.columns(2, gap="large")
-    with left:
+    left, right = st.columns(2, gap="small")
+    with left, panel("budget", height="stretch"):
         st.subheader("Laundering caught vs review budget")
         if scored is not None:
             chart(charts.budget_curve(d.budget_curve(scored)))
-    with right:
+    with right, panel("calibration", height="stretch"):
         st.subheader("Calibration")
         if scored is not None:
             chart(charts.calibration(d.calibration_table(scored)))
             st.caption("Points on the dashed line = the estimated probability matches reality.")
 
-    st.subheader("What drives the risk score (SHAP, global)")
     shap = out["shap_global"]
     if shap is not None:
         shap = shap.rename(columns={shap.columns[0]: "feature"}).head(12)
         shap["feature"] = shap["feature"].str.replace("_", " ")
-        chart(charts.horizontal_bars(shap, "feature", "mean_abs_shap",
-                                     title="Mean |SHAP| (impact on log-odds)", value_format=".2f"))
+        with panel("shap"):
+            st.subheader("What drives the risk score (SHAP, global)")
+            chart(charts.horizontal_bars(shap, "feature", "mean_abs_shap",
+                                         title="Mean |SHAP| (impact on log-odds)", value_format=".2f"))
 
     with st.expander("Detailed tables"):
         for title, key in [("Risk tiers", "risk_tiers"), ("Alert budgets", "alert_budgets"),
@@ -548,6 +583,8 @@ if page in NEEDS_ALERTS and alerts.empty:
             f"\"Alerts from\" to {BATCH} in the sidebar.")
     st.stop()
 
-{"Overview": page_overview, "Live monitor": page_live, "Alert queue": page_queue,
- "Investigation": page_investigation, "Model performance": page_performance,
- "About": page_about}[page]()
+st.markdown(theme.page_transition(page), unsafe_allow_html=True)
+with st.container(key=theme.page_key(page)):
+    {"Overview": page_overview, "Live monitor": page_live, "Alert queue": page_queue,
+     "Investigation": page_investigation, "Model performance": page_performance,
+     "About": page_about}[page]()

@@ -141,6 +141,10 @@ Run `streamlit run app/dashboard.py` (or double-click `run_dashboard.bat` on Win
 - **Case management:** status (New, In review, Escalated, Closed - false positive, Closed - reported), assignee and notes, stored in SQLite.
 - **Model performance:** laundering caught against review budget, calibration and global SHAP importance.
 
+![Overview: alert counts, alerts over time, payment formats and top reasons](docs/overview.png)
+
+![Investigation: why one alert was flagged](docs/investigation.png)
+
 ![Live monitor: payments scored from Kafka as they arrive](docs/live_monitor.png)
 
 ## Getting started
