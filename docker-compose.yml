@@ -1,4 +1,4 @@
-# Local services. Both are reachable from this computer only.
+# Local services. All are reachable from this computer only.
 #
 # Kafka (streaming):
 #   docker compose up -d                          start Kafka
@@ -8,6 +8,10 @@
 # "docker compose up" because a run needs about 6 GB of memory:
 #   docker compose up -d --build --wait airflow   build the image (first time) and start
 #   docker compose stop airflow                   stop; run history and logs are kept
+#
+# Dashboard (README "Dashboard in Docker"); also not started by "docker compose up":
+#   docker compose up -d --build --wait dashboard   build the image (first time) and start
+#   docker compose stop dashboard                   stop; cases and AI reports are kept
 services:
   kafka:
     image: apache/kafka:4.3.2
@@ -73,6 +77,27 @@ services:
       timeout: 10s
       retries: 20
       start_period: 60s
+
+  dashboard:
+    profiles: ["dashboard"]
+    build: .
+    image: aml-dashboard
+    container_name: aml-dashboard
+    ports:
+      - "127.0.0.1:8501:8501"
+    environment:
+      # Ollama runs on the computer itself, not in a container
+      OLLAMA_URL: http://host.docker.internal:11434
+      AGENT_NUM_GPU: ${AGENT_NUM_GPU:-}
+      # Case history is saved in local time
+      TZ: Asia/Kolkata
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ./data/features:/app/data/features:ro
+      - ./outputs/scored:/app/outputs/scored:ro
+      - ./outputs/cases:/app/outputs/cases
+      - ./outputs/agent:/app/outputs/agent
 
 volumes:
   airflow-home:

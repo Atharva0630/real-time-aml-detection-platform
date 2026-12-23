@@ -1,0 +1,9 @@
+# Leave everything out of the dashboard image except what it needs
+*
+!requirements.txt
+!.streamlit
+!app
+!src
+!outputs/alerts/*.csv
+!outputs/metrics/*.csv
+**/__pycache__

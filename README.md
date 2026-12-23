@@ -4,7 +4,7 @@
 
 Explainable anti-money-laundering (AML) detection on IBM's synthetic AML transactions dataset (HI-Small, 5.08 million transactions). The pipeline ingests and validates raw transactions, builds leakage-safe behavioural features, scores every transaction with XGBoost, explains each alert with SHAP reason codes, turns scores into a 0-100 risk score with High/Medium/Low tiers, and serves the alerts in a Streamlit investigation dashboard with case management.
 
-> **Status (December 2026):** the batch pipeline, risk scoring and dashboard work end to end on HI-Small. The same model also scores payments live from Kafka and raises the same alerts. An AI investigation assistant is experimental. Airflow rebuilds the batch pipeline from the raw CSV in Docker and checks every stage. A Docker image for the dashboard is planned; see [Roadmap](#roadmap).
+> **Status (December 2026):** the batch pipeline, risk scoring and dashboard work end to end on HI-Small. The same model also scores payments live from Kafka and raises the same alerts. An AI investigation assistant is experimental. Airflow rebuilds the batch pipeline from the raw CSV in Docker and checks every stage. The dashboard also runs in Docker. See [Roadmap](#roadmap) for what is next.
 >
 > This is an educational prototype on synthetic data, not a certified AML compliance system.
 
@@ -114,7 +114,7 @@ flowchart LR
 
 ## Dashboard
 
-Run `streamlit run app/dashboard.py` (or double-click `run_dashboard.bat` on Windows). It opens straight after cloning, using the alert and metric files already in `outputs/`; the account-level views need the feature files from pipeline step 2.
+Run `streamlit run app/dashboard.py` (or double-click `run_dashboard.bat` on Windows). It opens straight after cloning, using the alert and metric files already in `outputs/`; the account-level views need the feature files from pipeline step 2. It can also run in a container: see [Dashboard in Docker](#dashboard-in-docker).
 
 - **Overview:** transactions scored, alert counts by tier, open cases, alerts over time, alerts by payment format and the most common reasons.
 - **Live monitor:** payments scored from Kafka as they arrive, with speed, delay and the newest alerts.
@@ -307,6 +307,24 @@ Without a reference, the model and alert checks are skipped and the report says 
 
 `docker compose stop airflow` stops Airflow and keeps its history. `docker compose --profile airflow down -v` deletes the container, the run history and the run folders.
 
+### Dashboard in Docker
+
+Runs the dashboard in a container, with no Python setup on the computer. Needs Docker Desktop.
+
+```bash
+docker compose up -d --build --wait dashboard     # the first build takes a few minutes
+```
+
+Then open http://localhost:8501. If `run_dashboard.bat` or `streamlit run` is already running, stop it first: both use port 8501.
+
+- **Opens straight after cloning.** The image contains the code and the published alert and metric files. The account network and sender timeline need `data/features`, and some model performance charts need `outputs/scored`. Both come from the pipeline and are mounted read-only.
+- **Cases and AI reports are kept.** They are saved to `outputs/cases` and `outputs/agent` on the computer, so they survive a restart or a rebuild, and the dashboard shows the same cases with or without Docker.
+- **The AI assistant uses Ollama on the computer**, not in a container. Start Ollama first. To put the whole model on a 4 GB GPU, add `AGENT_NUM_GPU=99` to a `.env` file next to `docker-compose.yml`.
+- **Batch alerts only.** Live results from Kafka are not mounted, so the Live monitor page and the "Live stream" option need the dashboard run without Docker.
+- **Local use only.** The dashboard has no login and is reachable from this computer only.
+
+After changing the code, run the same command again to rebuild. `docker compose stop dashboard` stops it.
+
 ### Tests
 
 ```bash
@@ -347,7 +365,8 @@ real-time-aml-detection-platform/
 │   └── graph/            placeholder
 ├── tests/unit/           pytest unit tests
 ├── airflow/              Airflow image (Dockerfile, pipeline packages) and dags/
-├── docker-compose.yml    Kafka broker and Airflow for local use
+├── Dockerfile            dashboard image (.dockerignore lists what goes in)
+├── docker-compose.yml    Kafka broker, Airflow and the dashboard for local use
 ├── requirements.txt
 └── run_dashboard.bat     Windows launcher for the dashboard
 ```
@@ -370,7 +389,7 @@ Raw data, Parquet files, trained models, case databases and AI reports are git-i
 - [ ] Anomaly detection (Isolation Forest)
 - [x] Streaming with Apache Kafka: replay, live features, live scoring and a live dashboard view
 - [x] Orchestration with Apache Airflow: rebuilds the batch pipeline from the raw CSV in Docker, with a check after each stage
-- [ ] Docker image for the dashboard
+- [x] Docker image for the dashboard
 - [ ] Run on the HI-Large dataset
 
 ## Data and limitations

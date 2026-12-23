@@ -17,7 +17,7 @@ import time
 import requests
 
 DEFAULT_MODEL = "qwen3:4b-instruct-2507-q4_K_M"
-DEFAULT_HOST = "http://localhost:11434"
+DEFAULT_HOST = os.environ.get("OLLAMA_URL") or "http://localhost:11434"
 THINK_TAGS = re.compile(r"<think>.*?</think>", re.DOTALL)
 TOOL_CALL_TAG = re.compile(r"<tool_call>\s*(\{.*?\})\s*</tool_call>", re.DOTALL)
 JSON_CALL = re.compile(r'\{[^{}]*"name"\s*:\s*"\w+"[^{}]*(?:\{[^{}]*\}[^{}]*)?\}')
