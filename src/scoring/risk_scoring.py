@@ -11,8 +11,8 @@ How the risk score works
       Low    = everything else
 - est_probability = model score calibrated on validation (isotonic regression),
   i.e. "of past transactions with a score like this, what share were laundering?"
-- Only the supervised model feeds the score for now; anomaly and graph signals
-  can be added later through COMPONENT_WEIGHTS.
+- Only the supervised model (XGBoost) feeds the score. An Isolation Forest was tested and
+  added nothing (src/models/unsupervised/isolation_forest.py), so it has no weight here.
 
 The TEST set is scored with these validation-fitted settings, so the tier
 results below are an honest estimate of how the tiers would behave on new days.
@@ -42,7 +42,7 @@ from sklearn.isotonic import IsotonicRegression
 from src.models.supervised.train_baselines import prepare_features
 
 TIER_BUDGETS = {"High": 0.001, "Medium": 0.01}   # share of transactions, cumulative
-COMPONENT_WEIGHTS = {"supervised": 1.0}         # anomaly / graph can be added later
+COMPONENT_WEIGHTS = {"supervised": 1.0}         # XGBoost only, see the note above
 TIERS = ["Low", "Medium", "High"]
 
 
@@ -101,7 +101,7 @@ def load_scorer(path):
 
 
 def combine_components(components, weights=COMPONENT_WEIGHTS):
-    """Weighted average of 0-1 risk components (only 'supervised' for now)."""
+    """Weighted average of 0-1 risk components (only 'supervised' is used)."""
     total = sum(weights[name] for name in components)
     return sum(weights[name] * np.asarray(values, dtype="float64")
                for name, values in components.items()) / total
