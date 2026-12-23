@@ -1,0 +1,7 @@
+forest_features,alert_budget,alerts_per_model,laundering,caught_by_both,only_xgboost,only_isolation_forest,non_ach_laundering,non_ach_xgboost,non_ach_isolation_forest
+all_features,top 0.1%,863,956,0,397,0,122,0,0
+all_features,top 0.5%,4314,956,0,612,2,122,0,0
+all_features,top 1.0%,8628,956,0,714,7,122,0,4
+no_payment_format,top 0.1%,863,956,0,397,0,122,0,0
+no_payment_format,top 0.5%,4314,956,0,612,3,122,0,0
+no_payment_format,top 1.0%,8628,956,0,714,7,122,0,2

@@ -1,0 +1,19 @@
+model,features,seed,alert_budget,alerts,laundering_caught,precision,recall
+isolation_forest,all_features,42,top 0.1%,863,0,0.0,0.0
+isolation_forest,all_features,42,top 0.5%,4314,2,0.0004636068613815484,0.0020920502092050207
+isolation_forest,all_features,42,top 1.0%,8628,7,0.0008113120074177098,0.007322175732217573
+isolation_forest,all_features,43,top 0.1%,863,0,0.0,0.0
+isolation_forest,all_features,43,top 0.5%,4314,1,0.0002318034306907742,0.0010460251046025104
+isolation_forest,all_features,43,top 1.0%,8628,7,0.0008113120074177098,0.007322175732217573
+isolation_forest,all_features,44,top 0.1%,863,0,0.0,0.0
+isolation_forest,all_features,44,top 0.5%,4314,2,0.0004636068613815484,0.0020920502092050207
+isolation_forest,all_features,44,top 1.0%,8628,10,0.0011590171534538712,0.010460251046025104
+isolation_forest,no_payment_format,42,top 0.1%,863,0,0.0,0.0
+isolation_forest,no_payment_format,42,top 0.5%,4314,3,0.0006954102920723226,0.0031380753138075313
+isolation_forest,no_payment_format,42,top 1.0%,8628,7,0.0008113120074177098,0.007322175732217573
+isolation_forest,no_payment_format,43,top 0.1%,863,0,0.0,0.0
+isolation_forest,no_payment_format,43,top 0.5%,4314,2,0.0004636068613815484,0.0020920502092050207
+isolation_forest,no_payment_format,43,top 1.0%,8628,7,0.0008113120074177098,0.007322175732217573
+isolation_forest,no_payment_format,44,top 0.1%,863,0,0.0,0.0
+isolation_forest,no_payment_format,44,top 0.5%,4314,3,0.0006954102920723226,0.0031380753138075313
+isolation_forest,no_payment_format,44,top 1.0%,8628,8,0.0009272137227630969,0.008368200836820083

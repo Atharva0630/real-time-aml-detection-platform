@@ -37,10 +37,27 @@ A random model scores a PR-AUC equal to the laundering rate (about 0.001), so XG
   - Within the hubs, none of 14 signals separates laundering from ordinary payments, including amount, timing, repeat payments and how connected the receiver is within two hops. Every AUC was between 0.45 and 0.53, where 0.5 is a coin toss. Each signal was tested on its own, so a combination could still hold something.
 - Pattern features (fan-in, fan-out, pass-through, cycles) raised XGBoost's PR-AUC from 0.373 to 0.400 and top-1% recall from 71.2% to 74.7%. Each number comes from one training run; see the next point.
 - **One training run is not exact to the third decimal.** Rebuilt in Docker on Linux with the same data, seed and package versions, XGBoost reaches PR-AUC 0.390 with all features and 0.312 without `payment_format`, against 0.400 and 0.276 above. Only the random rows and columns each tree samples differ ([Orchestration with Airflow](#orchestration-with-airflow)). Gaps of 0.01 to 0.04 are therefore within training noise, and that includes the 0.027 gain from pattern features. Training with several seeds would show how large the noise is.
+- **Anomaly detection does not help here.** An Isolation Forest trained without labels ranks laundering above ordinary payments overall (ROC-AUC 0.77 to 0.79), but its most unusual payments are not the laundering ones: in the top 1% it catches 7 to 10 cases, where a random pick would catch about 10 and XGBoost catches 714. It is not used in the risk score ([details](#anomaly-detection-isolation-forest)).
 - The most common top reasons among the 605 test alerts are "first payment between these two accounts" (387) and "dormant sender suddenly active" (148).
 - Probabilities are calibrated on validation with isotonic regression; in the top bin the model predicted 72.5% laundering against 72.4% actual on the test period.
 
 Full analysis: [`notebooks/04_baseline_results.ipynb`](notebooks/04_baseline_results.ipynb).
+
+### Anomaly detection: Isolation Forest
+
+XGBoost learns from past laundering labels. An Isolation Forest does not: it only scores how unusual a payment is, so it might have caught what XGBoost misses. It was trained on the training period without labels, with settings chosen on validation. Test period, three random seeds:
+
+| Model | PR-AUC | ROC-AUC | Laundering in the top 1% (8,628 payments) |
+|---|---:|---:|---:|
+| Isolation Forest, all features | 0.0022 to 0.0024 | 0.77 to 0.79 | 7 to 10 of 956 |
+| Isolation Forest, without `payment_format` | 0.0022 | 0.76 to 0.77 | 7 to 8 of 956 |
+| Random pick | 0.0011 | 0.5 | about 10 of 956 |
+| XGBoost, all features | 0.400 | 0.983 | 714 of 956 |
+
+- **Unusual is not the same as laundering.** In this dataset the most unusual payments are almost all ordinary ones.
+- **It does not close the non-ACH gap.** With 8,628 alerts it finds 4 of the 122 non-ACH cases (2 without `payment_format`), where a random pick would find about 1. XGBoost finds none with the same number of alerts. That is too few to be useful.
+- **Blending did not help.** Averaging the two models' percentile ranks lowered validation PR-AUC at every weight tried, from 0.424 to 0.135 at a forest weight of 5%. Averaging ranks is only one way to combine models, and it is sensitive at the very top of the list.
+- **Decision:** the risk score stays on XGBoost alone. Only an Isolation Forest was tested, so other anomaly detectors could behave differently.
 
 ### AI investigation assistant: evaluation
 
@@ -100,6 +117,7 @@ flowchart LR
 | 4. Explain | `src/explain/reason_codes.py` | Exact TreeSHAP values from XGBoost turned into plain-English reasons per alert | `outputs/reports/`, `outputs/figures/` |
 | 5. Score | `src/scoring/risk_scoring.py` | 0-100 risk score, High/Medium/Low tiers, calibrated probability, alerts table | `outputs/alerts/`, `outputs/metrics/` |
 | 6. Dashboard | `app/dashboard.py` | Overview, alert queue, investigation view, model performance, case management | `outputs/cases/` (SQLite, git-ignored) |
+| Experiment | `src/models/unsupervised/isolation_forest.py` | Isolation Forest compared with XGBoost; changes no alert or score | `outputs/metrics/` |
 | Experimental | `src/agent/` | Local LLM (Ollama) that calls investigation tools, writes a case report and fact-checks every ID and amount | `outputs/agent/` (git-ignored) |
 
 ### Design decisions
@@ -171,6 +189,12 @@ python -m src.models.supervised.train_baselines --dataset HI-Small
 python -m src.explain.reason_codes --dataset HI-Small
 python -m src.scoring.risk_scoring --dataset HI-Small
 streamlit run app/dashboard.py
+```
+
+Optional anomaly detection experiment (about 2 minutes, after the training step):
+
+```bash
+python -m src.models.unsupervised.isolation_forest --dataset HI-Small
 ```
 
 Optional AI assistant (Ollama running):
@@ -331,7 +355,7 @@ After changing the code, run the same command again to rebuild. `docker compose 
 python -m pytest
 ```
 
-Unit tests cover ingestion, features, model training, reason codes, risk scoring, the dashboard's data layer, the AI assistant's tools, streaming, and the Airflow DAG and its checks (without Airflow installed).
+Unit tests cover ingestion, features, model training, the Isolation Forest comparison, reason codes, risk scoring, the dashboard's data layer, the AI assistant's tools, streaming, and the Airflow DAG and its checks (without Airflow installed).
 
 ## Repository structure
 
@@ -348,12 +372,12 @@ real-time-aml-detection-platform/
 │   ├── alerts/           alerts table with reasons
 │   ├── docker_reference/ results of a Docker run, which Airflow runs are checked against
 │   ├── figures/          SHAP global importance chart
-│   ├── metrics/          model, alert-budget, payment-format and tier results
+│   ├── metrics/          model, alert-budget, payment-format, tier and Isolation Forest results
 │   └── reports/          alerts with top SHAP reasons
 ├── src/
 │   ├── ingestion/        CSV to Parquet with validation and quarantine
 │   ├── features/         leakage-safe features and chronological split
-│   ├── models/           baseline models (supervised); unsupervised planned
+│   ├── models/           baseline models (supervised) and Isolation Forest (unsupervised)
 │   ├── evaluation/       metrics
 │   ├── explain/          SHAP reason codes
 │   ├── scoring/          risk score, tiers, alerts
@@ -386,7 +410,7 @@ Raw data, Parquet files, trained models, case databases and AI reports are git-i
 - [x] Unit tests (pytest)
 - [x] AI investigation assistant: evaluated on 2 x 20 alerts (useful for summaries, not for decisions)
 - [x] Checked whether graph features could catch non-ACH laundering (unlikely, see Findings)
-- [ ] Anomaly detection (Isolation Forest)
+- [x] Anomaly detection with an Isolation Forest: tested, adds nothing to XGBoost, not used in the risk score
 - [x] Streaming with Apache Kafka: replay, live features, live scoring and a live dashboard view
 - [x] Orchestration with Apache Airflow: rebuilds the batch pipeline from the raw CSV in Docker, with a check after each stage
 - [x] Docker image for the dashboard
