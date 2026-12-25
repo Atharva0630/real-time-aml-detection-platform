@@ -6,7 +6,8 @@ Run from the project root:
 
 The dashboard is the presentation layer: it reads what the pipeline produced
 (via app/data.py) and stores investigators' decisions (via app/cases.py).
-It never retrains or rescores anything itself.
+It never retrains or rescores anything itself. The page "Import data" (app/import_page.py)
+prepares new datasets in their own folders and leaves the published results alone.
 """
 
 import sys
@@ -19,16 +20,17 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from app import agent_view, charts, data as d, theme  # noqa: E402
+from app import agent_view, charts, data as d, import_page, theme  # noqa: E402
 from app.cases import (  # noqa: E402
     OPEN_STATUSES, STATUSES, apply_cases, case_history, load_cases, save_case,
 )
 
 DATASET = "HI-Small"
 BATCH, LIVE = "Batch pipeline", "Live stream"
-PAGES = ["Overview", "Live monitor", "Alert queue", "Investigation", "Model performance", "About"]
+PAGES = ["Overview", "Live monitor", "Alert queue", "Investigation", "Model performance", "Import data", "About"]
 PAGE_ICON = {"Overview": "dashboard", "Live monitor": "monitoring", "Alert queue": "notifications",
-             "Investigation": "search", "Model performance": "analytics", "About": "info"}
+             "Investigation": "search", "Model performance": "analytics",
+             "Import data": "upload_file", "About": "info"}
 
 st.set_page_config(page_title="AML Monitoring", page_icon="🛡️", layout="wide",
                    initial_sidebar_state="expanded")
@@ -547,6 +549,10 @@ def page_performance():
                "Results are on a synthetic benchmark.")
 
 
+def page_import():
+    import_page.show(PROJECT_ROOT)
+
+
 def page_about():
     st.markdown(theme.header("About", "How this platform works"), unsafe_allow_html=True)
     st.markdown("""
@@ -569,6 +575,9 @@ read one by one from Kafka (live). Replaying the test period through Kafka gave 
 **Architecture.** The dashboard reads both through one data-access module and stores
 investigators' decisions separately.
 
+**Other data.** The page "Import data" cleans payments from another bank and builds the same features,
+ready for training. The alerts in this dashboard always come from the IBM data.
+
 **Limitations**
 - Synthetic data: results are not evidence of performance on real bank data.
 - A high risk score means *worth reviewing*, never proof of money laundering.
@@ -587,4 +596,4 @@ st.markdown(theme.page_transition(page), unsafe_allow_html=True)
 with st.container(key=theme.page_key(page)):
     {"Overview": page_overview, "Live monitor": page_live, "Alert queue": page_queue,
      "Investigation": page_investigation, "Model performance": page_performance,
-     "About": page_about}[page]()
+     "Import data": page_import, "About": page_about}[page]()
