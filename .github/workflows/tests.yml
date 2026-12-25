@@ -25,6 +25,7 @@ jobs:
           cache: pip
           cache-dependency-path: |
             requirements.txt
+            requirements-tuning.txt
             airflow/requirements-pipeline.txt
 
       # Only what the tests need: no Jupyter or Streamlit.
@@ -36,7 +37,7 @@ jobs:
           grep -v '^xgboost==' airflow/requirements-pipeline.txt > /tmp/requirements-main.txt
           pip install -r /tmp/requirements-main.txt
           pip install --no-deps -c requirements.txt xgboost
-          pip install -c requirements.txt pytest PyYAML requests kafka-python fastapi httpx
+          pip install -c requirements.txt -c requirements-tuning.txt pytest PyYAML requests kafka-python fastapi httpx optuna mlflow
 
       - name: Run the tests
         run: python -m pytest -ra
