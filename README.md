@@ -12,7 +12,7 @@ Explainable anti-money-laundering (AML) detection on IBM's synthetic AML transac
 
 ## Results
 
-Test period: 9-10 September 2022, **862,792 transactions, 956 laundering (0.11%)**. Thresholds and tier cut-offs were chosen on the validation period. The test period only reports results; it was scored twice, before and after the pattern features were added, and both results are shown below.
+Test period: 9-10 September 2022, **862,792 transactions, 956 laundering (0.11%)**. Thresholds and tier cut-offs were chosen on the validation period. The test period only reports results; it was scored three times: before and after the pattern features were added, and once for the [tuning comparison](#tuning-xgboost-with-optuna). All results are shown below.
 
 | Model | Features | PR-AUC | ROC-AUC | Recall in top 1% of scores |
 |---|---|---:|---:|---:|
@@ -38,12 +38,45 @@ A random model scores a PR-AUC equal to the laundering rate (about 0.001), so XG
   - About 91% of non-ACH laundering is payments sent by 15 very large hub accounts, out of about 416,000 accounts (more than 5,000 outgoing payments each in 8 days). Only about 0.14% of those hubs' payments are laundering.
   - Within the hubs, none of 14 signals separates laundering from ordinary payments, including amount, timing, repeat payments and how connected the receiver is within two hops. Every AUC was between 0.45 and 0.53, where 0.5 is a coin toss. Each signal was tested on its own, so a combination could still hold something.
 - Pattern features (fan-in, fan-out, pass-through, cycles) raised XGBoost's PR-AUC from 0.373 to 0.400 and top-1% recall from 71.2% to 74.7%. Each number comes from one training run; see the next point.
-- **One training run is not exact to the third decimal.** Rebuilt in Docker on Linux with the same data, seed and package versions, XGBoost reaches PR-AUC 0.390 with all features and 0.312 without `payment_format`, against 0.400 and 0.276 above. Only the random rows and columns each tree samples differ ([Orchestration with Airflow](#orchestration-with-airflow)). Gaps of 0.01 to 0.04 are therefore within training noise, and that includes the 0.027 gain from pattern features. Training with several seeds would show how large the noise is.
+- **One training run is not exact to the third decimal.** Rebuilt in Docker on Linux with the same data, seed and package versions, XGBoost reaches PR-AUC 0.390 with all features and 0.312 without `payment_format`, against 0.400 and 0.276 above. Only the random rows and columns each tree samples differ ([Orchestration with Airflow](#orchestration-with-airflow)). Training with five random seeds shows the size of this noise: the published settings give a test PR-AUC from 0.375 to 0.437. Differences of a few hundredths between single runs, such as the 0.027 gain from pattern features, can therefore be luck.
+- **Tuned settings are clearly better.** Over five seeds they reach a mean test PR-AUC of 0.515 against 0.407, and every tuned run beats every run of the published settings ([details](#tuning-xgboost-with-optuna)). They are not in the published model yet: the table above, the alerts and the dashboard use the original settings.
 - **Anomaly detection does not help here.** An Isolation Forest trained without labels ranks laundering above ordinary payments overall (ROC-AUC 0.77 to 0.79), but its most unusual payments are not the laundering ones: in the top 1% it catches 7 to 10 cases, where a random pick would catch about 10 and XGBoost catches 714. It is not used in the risk score ([details](#anomaly-detection-isolation-forest)).
 - The most common top reasons among the 605 test alerts are "first payment between these two accounts" (387) and "dormant sender suddenly active" (148).
 - Probabilities are calibrated on validation with isotonic regression; in the top bin the model predicted 72.5% laundering against 72.4% actual on the test period.
 
 Full analysis: [`notebooks/04_baseline_results.ipynb`](notebooks/04_baseline_results.ipynb).
+
+### Tuning XGBoost with Optuna
+
+Optuna tried 40 combinations of settings, and MLflow recorded every run. Each step used only data that no later step depended on:
+
+1. **Search, training days only.** Each trial was fitted on 1-4 September and scored on 5-6 September. The published settings were trial 0 (PR-AUC 0.351); the best trial reached 0.467.
+2. **Decision, on validation.** The published and the best settings were each trained with five random seeds. The rule was fixed beforehand: adopt the tuned settings only if their worst run beats the best run of the published settings.
+3. **Test, once.** The same ten models were scored on the test days after the decision was committed.
+
+| Mean of five seeds (lowest to highest) | Published settings | Tuned settings |
+|---|---:|---:|
+| Validation PR-AUC | 0.431 (0.412 to 0.462) | **0.550** (0.546 to 0.554) |
+| Test PR-AUC | 0.407 (0.375 to 0.437) | **0.515** (0.514 to 0.517) |
+| Test recall in the top 0.1% | 42.0% (41.3% to 43.2%) | **50.0%** (49.8% to 50.3%) |
+| Test recall in the top 1% | 73.0% (70.9% to 74.7%) | **75.0%** (74.9% to 75.2%) |
+
+- **The gain is at the top of the list.** With a small review capacity (0.1% of payments) the tuned model catches about 8 percentage points more laundering. In the top 1% the gain is only about 2 points.
+- **Results depend much less on luck.** The test PR-AUC varies by 0.003 between seeds instead of 0.062.
+- **Much less extra weight for laundering.** The published settings count each laundering payment about 1,283 times, the tuned ones about 3 times. Several settings changed together, so the gain cannot be credited to this one alone.
+- **The non-ACH gap remains.** The tuned models find 1 of the 122 non-ACH cases in the top 1%.
+
+Results: [`outputs/metrics/`](outputs/metrics) (`hi_small_tuning_*`). To repeat it (about an hour and a half on the laptop):
+
+```bash
+pip install -r requirements.txt -r requirements-tuning.txt
+python -m src.models.supervised.tune_xgboost search --trials 40
+python -m src.models.supervised.tune_xgboost compare
+python -m src.models.supervised.tune_xgboost test
+mlflow ui --backend-store-uri sqlite:///outputs/models/tuning/mlflow.db
+```
+
+The steps refuse to run again while the result files exist, so that the test days are not used twice by accident.
 
 ### Anomaly detection: Isolation Forest
 
@@ -121,6 +154,7 @@ flowchart LR
 | 6. Dashboard | `app/dashboard.py` | Overview, alert queue, investigation view, model performance, case management | `outputs/cases/` (SQLite, git-ignored) |
 | 7. API | `src/api/` | Scores one payment per request with the live features and the same model; lists and filters the alerts | JSON |
 | Other data | `src/ingestion/import_data.py` | Imports another bank's CSV: matches the columns, checks every row, builds the same features, splits by date | `data/processed/<name>`, `data/features/<name>`, `data/quarantine/<name>` |
+| Experiment | `src/models/supervised/tune_xgboost.py` | Optuna search, five-seed comparison and one test run, tracked in MLflow; changes no alert or score | `outputs/metrics/` |
 | Experiment | `src/models/unsupervised/isolation_forest.py` | Isolation Forest compared with XGBoost; changes no alert or score | `outputs/metrics/` |
 | Experimental | `src/agent/` | Local LLM (Ollama) that calls investigation tools, writes a case report and fact-checks every ID and amount | `outputs/agent/` (git-ignored) |
 
@@ -409,7 +443,7 @@ After changing the code, run the same command again to rebuild. `docker compose 
 python -m pytest
 ```
 
-Unit tests cover ingestion, importing other data, features, model training, the Isolation Forest comparison, reason codes, risk scoring, the dashboard's data layer, the AI assistant's tools, streaming, the API, and the Airflow DAG and its checks (without Airflow installed). GitHub Actions runs them on every push (`.github/workflows/tests.yml`).
+Unit tests cover ingestion, importing other data, features, model training, tuning, the Isolation Forest comparison, reason codes, risk scoring, the dashboard's data layer, the AI assistant's tools, streaming, the API, and the Airflow DAG and its checks (without Airflow installed). GitHub Actions runs them on every push (`.github/workflows/tests.yml`).
 
 ## Repository structure
 
@@ -431,7 +465,7 @@ real-time-aml-detection-platform/
 ├── src/
 │   ├── ingestion/        CSV to Parquet with validation and quarantine; import of other banks' data
 │   ├── features/         leakage-safe features and chronological split
-│   ├── models/           baseline models (supervised) and Isolation Forest (unsupervised)
+│   ├── models/           baseline models and tuning (supervised), Isolation Forest (unsupervised)
 │   ├── evaluation/       metrics
 │   ├── explain/          SHAP reason codes
 │   ├── scoring/          risk score, tiers, alerts
@@ -447,6 +481,7 @@ real-time-aml-detection-platform/
 ├── Dockerfile            dashboard image (.dockerignore lists what goes in)
 ├── docker-compose.yml    Kafka broker, Airflow and the dashboard for local use
 ├── requirements.txt
+├── requirements-tuning.txt  extra packages for the tuning step (Optuna, MLflow)
 └── run_dashboard.bat     Windows launcher for the dashboard
 ```
 
@@ -471,12 +506,13 @@ Raw data, Parquet files, trained models, case databases and AI reports are git-i
 - [x] Docker image for the dashboard
 - [x] Tests on every push with GitHub Actions
 - [x] REST API with FastAPI: score a payment, look up alerts
+- [x] XGBoost tuning with Optuna, tracked in MLflow, decided on validation over five seeds
 - [x] Import of other banks' data: column matching, cleaning, quality report, features and split
 
 ### Possible future work
 
 - **Test on another dataset.** All results come from HI-Small, on days after the training period. IBM's LI-Small, where laundering is rarer, would show how well the model carries over to data it was not built on.
-- **Train with several seeds** to measure how much XGBoost's results vary from run to run (see Findings).
+- **Use the tuned settings in the published model.** This means new alerts, a new Docker reference, and repeating the live-against-batch check and the AI assistant's evaluation.
 - **The larger datasets (HI-Medium, HI-Large).** Building features for HI-Small's 5 million transactions already peaks at about 4.5 GB of memory, so these would need the feature step rewritten to work in parts, or a bigger machine.
 
 ## Data and limitations
