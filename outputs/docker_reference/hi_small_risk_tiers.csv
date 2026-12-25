@@ -1,4 +1,4 @@
 tier,transactions,share_of_transactions_%,laundering,precision_%,share_of_all_laundering_%,cumulative_recall_%
-High,1301,0.151,443,34.05,46.3,46.3
-Medium,7898,0.915,256,3.24,26.8,73.1
-Low,853593,98.934,257,0.03,26.9,100.0
+High,971,0.113,497,51.18,52.0,52.0
+Medium,9197,1.066,240,2.61,25.1,77.1
+Low,852624,98.822,219,0.03,22.9,100.0
