@@ -17,6 +17,10 @@ backgroundColor = "#0a1020"
 secondaryBackgroundColor = "#172136"
 borderColor = "#1e2a42"
 
+[server]
+# largest file for the page "Import data", in MB
+maxUploadSize = 500
+
 [client]
 toolbarMode = "minimal"
 

@@ -6,7 +6,7 @@
 
 Explainable anti-money-laundering (AML) detection on IBM's synthetic AML transactions dataset (HI-Small, 5.08 million transactions). The pipeline ingests and validates raw transactions, builds leakage-safe behavioural features, scores every transaction with XGBoost, explains each alert with SHAP reason codes, turns scores into a 0-100 risk score with High/Medium/Low tiers, and serves the alerts in a Streamlit investigation dashboard with case management.
 
-> **Status (December 2026): complete.** The batch pipeline, risk scoring and dashboard work end to end on HI-Small. The same model also scores payments live from Kafka and raises the same alerts. An AI investigation assistant is experimental. Airflow rebuilds the batch pipeline from the raw CSV in Docker and checks every stage. The dashboard also runs in Docker. A FastAPI web API scores single payments and serves the alerts. Ideas for later are under [Possible future work](#possible-future-work).
+> **Status (December 2026): complete.** The batch pipeline, risk scoring and dashboard work end to end on HI-Small. The same model also scores payments live from Kafka and raises the same alerts. An AI investigation assistant is experimental. Airflow rebuilds the batch pipeline from the raw CSV in Docker and checks every stage. The dashboard also runs in Docker. A FastAPI web API scores single payments and serves the alerts. Payment data from other banks can be imported, cleaned and prepared for training. Ideas for later are under [Possible future work](#possible-future-work).
 >
 > This is an educational prototype on synthetic data, not a certified AML compliance system.
 
@@ -120,6 +120,7 @@ flowchart LR
 | 5. Score | `src/scoring/risk_scoring.py` | 0-100 risk score, High/Medium/Low tiers, calibrated probability, alerts table | `outputs/alerts/`, `outputs/metrics/` |
 | 6. Dashboard | `app/dashboard.py` | Overview, alert queue, investigation view, model performance, case management | `outputs/cases/` (SQLite, git-ignored) |
 | 7. API | `src/api/` | Scores one payment per request with the live features and the same model; lists and filters the alerts | JSON |
+| Other data | `src/ingestion/import_data.py` | Imports another bank's CSV: matches the columns, checks every row, builds the same features, splits by date | `data/processed/<name>`, `data/features/<name>`, `data/quarantine/<name>` |
 | Experiment | `src/models/unsupervised/isolation_forest.py` | Isolation Forest compared with XGBoost; changes no alert or score | `outputs/metrics/` |
 | Experimental | `src/agent/` | Local LLM (Ollama) that calls investigation tools, writes a case report and fact-checks every ID and amount | `outputs/agent/` (git-ignored) |
 
@@ -142,6 +143,7 @@ Run `streamlit run app/dashboard.py` (or double-click `run_dashboard.bat` on Win
 - **Alert queue:** highest risk first, filtered by tier, case status, payment format, minimum risk score, date range and account ID.
 - **Investigation:** per alert, tabs for *Why flagged* (SHAP reasons), *Account network*, *Sender timeline*, *AI investigation* and *Case*.
 - **Case management:** status (New, In review, Escalated, Closed - false positive, Closed - reported), assignee and notes, stored in SQLite.
+- **Import data:** upload another bank's CSV, match its columns and get a quality report ([details](#import-other-payment-data)).
 - **Model performance:** laundering caught against review budget, calibration and global SHAP importance.
 
 ![Overview: alert counts, alerts over time, payment formats and top reasons](docs/overview.png)
@@ -213,6 +215,26 @@ python -m src.agent.evaluate_agent --recheck --rule-check  # re-score and test t
 ```
 
 On a 4 GB GPU, add `--num-gpu 99` (or set the environment variable `AGENT_NUM_GPU=99`) so the whole model runs on the GPU; otherwise Ollama may leave part of it on the CPU.
+
+### Import other payment data
+
+The IBM files are read by their own step. Any other CSV with one payment per row can be imported on the dashboard page **Import data**, or on the command line (better for large files):
+
+```bash
+python -m src.ingestion.import_data docs/sample_bank_payments.csv --name sample_bank
+python -m src.models.supervised.train_baselines --dataset sample_bank
+```
+
+`docs/sample_bank_payments.csv` is an invented Indian bank with 9,350 payments, some of them broken on purpose. Use synthetic or public data only.
+
+- **Needed columns:** date and time, sender account, receiver account and amount. Bank, currency, payment type and laundering label are optional. Known column names are matched automatically and can be corrected.
+- **Nothing is dropped silently.** Every row is accepted, or saved with the reason in `data/quarantine/<name>/rejected.csv`.
+- **Unclear values are not guessed.** `03/04/2026` can be 3 April or March 4: if the file does not show which, the user must choose. An amount such as `12,50` is rejected, not read as 1250.
+- **Split by date,** about 60/20/20 into training, validation and test.
+- **No label, no training.** Data without a laundering label is cleaned and gets its features, but no model can be trained on it.
+- **Exchange rates** are estimated from payments that change currency. If the file has none, rough built-in values are used and the report says so.
+- **Up to 6 million rows,** because the features are built in memory. The upload limit on the page is 500 MB.
+- **The published results are not touched.** Imported data has its own folders, and the IBM names are reserved. The alerts in the dashboard always come from the IBM data.
 
 ### Streaming with Kafka
 
@@ -375,6 +397,7 @@ Then open http://localhost:8501. If `run_dashboard.bat` or `streamlit run` is al
 - **Opens straight after cloning.** The image contains the code and the published alert and metric files. The account network and sender timeline need `data/features`, and some model performance charts need `outputs/scored`. Both come from the pipeline and are mounted read-only.
 - **Cases and AI reports are kept.** They are saved to `outputs/cases` and `outputs/agent` on the computer, so they survive a restart or a rebuild, and the dashboard shows the same cases with or without Docker.
 - **The AI assistant uses Ollama on the computer**, not in a container. Start Ollama first. To put the whole model on a 4 GB GPU, add `AGENT_NUM_GPU=99` to a `.env` file next to `docker-compose.yml`.
+- **No imports.** The data folder is read-only in the container, so the Import data page needs the dashboard run without Docker.
 - **Batch alerts only.** Live results from Kafka are not mounted, so the Live monitor page and the "Live stream" option need the dashboard run without Docker.
 - **Local use only.** The dashboard has no login and is reachable from this computer only.
 
@@ -386,7 +409,7 @@ After changing the code, run the same command again to rebuild. `docker compose 
 python -m pytest
 ```
 
-Unit tests cover ingestion, features, model training, the Isolation Forest comparison, reason codes, risk scoring, the dashboard's data layer, the AI assistant's tools, streaming, the API, and the Airflow DAG and its checks (without Airflow installed). GitHub Actions runs them on every push (`.github/workflows/tests.yml`).
+Unit tests cover ingestion, importing other data, features, model training, the Isolation Forest comparison, reason codes, risk scoring, the dashboard's data layer, the AI assistant's tools, streaming, the API, and the Airflow DAG and its checks (without Airflow installed). GitHub Actions runs them on every push (`.github/workflows/tests.yml`).
 
 ## Repository structure
 
@@ -406,7 +429,7 @@ real-time-aml-detection-platform/
 │   ├── metrics/          model, alert-budget, payment-format, tier and Isolation Forest results
 │   └── reports/          alerts with top SHAP reasons
 ├── src/
-│   ├── ingestion/        CSV to Parquet with validation and quarantine
+│   ├── ingestion/        CSV to Parquet with validation and quarantine; import of other banks' data
 │   ├── features/         leakage-safe features and chronological split
 │   ├── models/           baseline models (supervised) and Isolation Forest (unsupervised)
 │   ├── evaluation/       metrics
@@ -448,6 +471,7 @@ Raw data, Parquet files, trained models, case databases and AI reports are git-i
 - [x] Docker image for the dashboard
 - [x] Tests on every push with GitHub Actions
 - [x] REST API with FastAPI: score a payment, look up alerts
+- [x] Import of other banks' data: column matching, cleaning, quality report, features and split
 
 ### Possible future work
 
