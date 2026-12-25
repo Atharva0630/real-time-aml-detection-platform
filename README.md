@@ -6,7 +6,7 @@
 
 Explainable anti-money-laundering (AML) detection on IBM's synthetic AML transactions dataset (HI-Small, 5.08 million transactions). The pipeline ingests and validates raw transactions, builds leakage-safe behavioural features, scores every transaction with XGBoost, explains each alert with SHAP reason codes, turns scores into a 0-100 risk score with High/Medium/Low tiers, and serves the alerts in a Streamlit investigation dashboard with case management.
 
-> **Status (December 2026): complete.** The batch pipeline, risk scoring and dashboard work end to end on HI-Small. The same model also scores payments live from Kafka and raises the same alerts. An AI investigation assistant is experimental. Airflow rebuilds the batch pipeline from the raw CSV in Docker and checks every stage. The dashboard also runs in Docker. Ideas for later are under [Possible future work](#possible-future-work).
+> **Status (December 2026): complete.** The batch pipeline, risk scoring and dashboard work end to end on HI-Small. The same model also scores payments live from Kafka and raises the same alerts. An AI investigation assistant is experimental. Airflow rebuilds the batch pipeline from the raw CSV in Docker and checks every stage. The dashboard also runs in Docker. A FastAPI web API scores single payments and serves the alerts. Ideas for later are under [Possible future work](#possible-future-work).
 >
 > This is an educational prototype on synthetic data, not a certified AML compliance system.
 
@@ -119,6 +119,7 @@ flowchart LR
 | 4. Explain | `src/explain/reason_codes.py` | Exact TreeSHAP values from XGBoost turned into plain-English reasons per alert | `outputs/reports/`, `outputs/figures/` |
 | 5. Score | `src/scoring/risk_scoring.py` | 0-100 risk score, High/Medium/Low tiers, calibrated probability, alerts table | `outputs/alerts/`, `outputs/metrics/` |
 | 6. Dashboard | `app/dashboard.py` | Overview, alert queue, investigation view, model performance, case management | `outputs/cases/` (SQLite, git-ignored) |
+| 7. API | `src/api/` | Scores one payment per request with the live features and the same model; lists and filters the alerts | JSON |
 | Experiment | `src/models/unsupervised/isolation_forest.py` | Isolation Forest compared with XGBoost; changes no alert or score | `outputs/metrics/` |
 | Experimental | `src/agent/` | Local LLM (Ollama) that calls investigation tools, writes a case report and fact-checks every ID and amount | `outputs/agent/` (git-ignored) |
 
@@ -262,6 +263,30 @@ python -m src.streaming.check_alerts      # every live alert, after stream_score
 
 To replay from the beginning, empty the topic first: `docker compose down`, then start Kafka and create the topic again.
 
+### REST API
+
+A small [FastAPI](https://fastapi.tiangolo.com/) service, so another program can use the model without knowing any of this code.
+
+```bash
+python -m uvicorn src.api.main:app
+```
+
+Wait for "Application startup complete" (loading the account history takes about half a minute), then open http://127.0.0.1:8000/docs to try every endpoint in the browser.
+
+| Endpoint | What it does |
+|---|---|
+| `GET /health` | Is the API running, and is the model loaded? |
+| `POST /score` | Scores one payment: risk score, tier, estimated probability and SHAP reasons |
+| `GET /alerts` | The batch alerts, filtered by tier, payment format, minimum risk score or account, in pages |
+| `GET /alerts/{alert_id}` | One alert with its reasons |
+
+- **Same scoring as Kafka.** `POST /score` uses the live features, model, risk scorer and reason codes of the Kafka scorer. A unit test sends the same payments through both and compares every alert.
+- **Payments must be in time order.** Each scored payment becomes history for the next ones, so an older one is refused (409). The history starts where the test period starts, 9 September 2022, and a restart resets it.
+- **Safe to send again.** Repeating a payment with the same `txn_id` returns the first result and counts it once.
+- **The true label is never accepted or returned.**
+- **Works without the model.** Straight after cloning, the alert endpoints work and `POST /score` answers 503 with the reason.
+- **Local use only.** There is no login, the server is reachable from this computer only, and it runs as one process because the account history is in memory.
+
 ### Orchestration with Airflow
 
 An Airflow DAG, `aml_batch_pipeline`, rebuilds the whole batch pipeline from the raw CSV in a clean Linux container and checks each stage against the results in this repository.
@@ -361,7 +386,7 @@ After changing the code, run the same command again to rebuild. `docker compose 
 python -m pytest
 ```
 
-Unit tests cover ingestion, features, model training, the Isolation Forest comparison, reason codes, risk scoring, the dashboard's data layer, the AI assistant's tools, streaming, and the Airflow DAG and its checks (without Airflow installed).
+Unit tests cover ingestion, features, model training, the Isolation Forest comparison, reason codes, risk scoring, the dashboard's data layer, the AI assistant's tools, streaming, the API, and the Airflow DAG and its checks (without Airflow installed). GitHub Actions runs them on every push (`.github/workflows/tests.yml`).
 
 ## Repository structure
 
@@ -390,9 +415,11 @@ real-time-aml-detection-platform/
 │   ├── agent/            experimental AI investigation assistant
 │   ├── schema/           Kafka message format and validation
 │   ├── producers/        replays past payments into Kafka
+│   ├── api/              FastAPI service: score a payment, look up alerts
 │   ├── streaming/        live features, live scoring and the live-vs-batch checks
 │   └── pipeline/         Airflow tasks: run folders, pipeline steps and checks
 ├── tests/unit/           pytest unit tests
+├── .github/workflows/    runs the tests on every push
 ├── airflow/              Airflow image (Dockerfile, pipeline packages) and dags/
 ├── Dockerfile            dashboard image (.dockerignore lists what goes in)
 ├── docker-compose.yml    Kafka broker, Airflow and the dashboard for local use
@@ -419,6 +446,8 @@ Raw data, Parquet files, trained models, case databases and AI reports are git-i
 - [x] Streaming with Apache Kafka: replay, live features, live scoring and a live dashboard view
 - [x] Orchestration with Apache Airflow: rebuilds the batch pipeline from the raw CSV in Docker, with a check after each stage
 - [x] Docker image for the dashboard
+- [x] Tests on every push with GitHub Actions
+- [x] REST API with FastAPI: score a payment, look up alerts
 
 ### Possible future work
 
