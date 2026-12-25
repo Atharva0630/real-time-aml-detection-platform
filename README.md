@@ -1,5 +1,7 @@
 # Real-Time AML Detection Platform
 
+[![Tests](https://github.com/Atharva0630/real-time-aml-detection-platform/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/Atharva0630/real-time-aml-detection-platform/actions/workflows/tests.yml)
+
 **Team project** by Fayyaz Khan, Atharva Bhardwaj and Divyanshu Ranjan.
 
 Explainable anti-money-laundering (AML) detection on IBM's synthetic AML transactions dataset (HI-Small, 5.08 million transactions). The pipeline ingests and validates raw transactions, builds leakage-safe behavioural features, scores every transaction with XGBoost, explains each alert with SHAP reason codes, turns scores into a 0-100 risk score with High/Medium/Low tiers, and serves the alerts in a Streamlit investigation dashboard with case management.
