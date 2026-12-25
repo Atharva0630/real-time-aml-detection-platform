@@ -1,4 +1,4 @@
 signal,alerts_flagged,laundering_if_flagged_%,laundering_if_not_flagged_%,same_number_by_risk_score_%
-money_loop,120,23.3,46.5,86.7
-strong_pass_through,153,76.5,37.0,85.6
-either (the agent's rule),248,51.2,40.7,75.8
+money_loop,217,23.5,58.3,94.5
+strong_pass_through,227,65.6,46.1,93.8
+either (the agent's rule),387,44.4,54.7,85.8

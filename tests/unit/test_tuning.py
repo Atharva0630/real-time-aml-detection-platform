@@ -1,5 +1,5 @@
-import inspect
 import json
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -10,6 +10,8 @@ from src.features.build_features import FEATURE_COLUMNS
 from src.models.supervised import train_baselines as tb
 from src.models.supervised import tune_xgboost as tune
 from tests.unit.test_train_baselines import fake_feature_table
+
+ROOT = Path(__file__).resolve().parents[2]
 
 
 def quick_fit(params, X_train, y_train, X_eval, y_eval, seed):
@@ -51,24 +53,27 @@ def write_trials(tmp_path, **changes):
     pd.DataFrame([{"trial": 1, "pr_auc": 0.5, **tune.PUBLISHED, **changes}]).to_csv(path, index=False)
 
 
-def test_published_settings_are_the_ones_in_make_xgboost(monkeypatch):
-    source = inspect.getsource(tb.make_xgboost)
-    for name in ("learning_rate", "max_depth", "min_child_weight", "subsample", "colsample_bytree"):
-        written = source.split(f"{name}=")[1].split(",")[0]
-        assert float(written) == tune.PUBLISHED[name]
+def test_class_weight():
     y = np.array([0] * 90 + [1] * 10)
     settings = tune.model_settings(tune.PUBLISHED, y)
     assert settings["scale_pos_weight"] == 9.0 and "pos_weight_power" not in settings
     assert tune.model_settings({**tune.PUBLISHED, "pos_weight_power": 0.0}, y)["scale_pos_weight"] == 1.0
 
 
-def test_published_settings_give_the_published_model():
+def test_the_model_uses_the_settings_that_won():
+    decision = json.loads((ROOT / "outputs/metrics/hi_small_tuning_decision.json").read_text())
+    assert decision["adopt_tuned"] is True
+    assert {**tb.XGBOOST_SETTINGS, "pos_weight_power": tb.POS_WEIGHT_POWER} == decision["tuned_settings"]
+
+
+def test_training_gives_the_model_that_was_compared():
     pytest.importorskip("xgboost")
     df = fake_feature_table(3000)
     X, y = tb.prepare_features(df, FEATURE_COLUMNS), df["is_laundering"].astype(int).to_numpy()
     parts = X[:2000], y[:2000], X[2000:], y[2000:]
-    published = tb.fit_model("xgboost", *parts).predict_proba(parts[2])
-    np.testing.assert_array_equal(tune.fit_xgboost(tune.PUBLISHED, *parts, seed=42).predict_proba(parts[2]), published)
+    trained = tb.fit_model("xgboost", *parts).predict_proba(parts[2])
+    tuned = {**tb.XGBOOST_SETTINGS, "pos_weight_power": tb.POS_WEIGHT_POWER}
+    np.testing.assert_array_equal(tune.fit_xgboost(tuned, *parts, seed=42).predict_proba(parts[2]), trained)
 
 
 def test_trials_are_scored_on_the_last_training_days():

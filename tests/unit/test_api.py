@@ -94,8 +94,9 @@ def test_alerts_never_contain_the_true_label():
 
 def test_the_published_alerts_can_be_loaded():
     book = AlertBook.load()
+    tiers = pd.read_csv("outputs/metrics/hi_small_risk_tiers.csv").set_index("tier")["transactions"]
     total, page = book.search(tier="High", limit=5)
-    assert len(book) == 9596 and total == 931 and len(page) == 5
+    assert len(book) == tiers["High"] + tiers["Medium"] and total == tiers["High"] and len(page) == 5
     json.dumps(page, allow_nan=False)                            # everything can be sent as JSON
 
 

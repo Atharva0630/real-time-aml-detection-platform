@@ -1,6 +1,9 @@
 """
 Look for better XGBoost settings with Optuna and record every run in MLflow.
 
+Done in December 2026: the tuned settings won and are now in train_baselines.py. "Published"
+below means the settings that were published before that.
+
 Three steps, so that no result can leak into a choice that was made before it:
 
 1. search   Optuna tries settings using the TRAINING days only: fit on 1-4 September,
@@ -11,7 +14,7 @@ Three steps, so that no result can leak into a choice that was made before it:
             difference could be luck, because the seed alone changes the result.
 3. test     Scores the same ten models on the TEST days. Runs once, after the decision.
 
-Nothing here changes the published model, scores or alerts.
+Nothing here changes a model, score or alert: train_baselines.py has its own copy of the settings.
 
 Usage (from the project root, after: pip install -r requirements.txt -r requirements-tuning.txt):
     python -m src.models.supervised.tune_xgboost search --trials 40
@@ -38,10 +41,10 @@ from sklearn.metrics import average_precision_score
 
 from src.models.supervised import train_baselines as tb
 
-SEEDS = [42, 1, 2, 3, 4]        # 42 is the published model's seed
+SEEDS = [42, 1, 2, 3, 4]        # 42 is the seed of train_baselines.py
 INNER_DAYS = 2                  # the last training days, used to score the trials
 
-# The settings of make_xgboost(), written in the terms of the search below
+# The settings before the tuning, written in the terms of the search below
 PUBLISHED = {
     "learning_rate": 0.05, "max_depth": 6, "min_child_weight": 5.0, "subsample": 0.8,
     "colsample_bytree": 0.8, "gamma": 0.0, "reg_alpha": 0.0, "reg_lambda": 1.0,
@@ -77,7 +80,7 @@ def model_settings(params, y_train):
 
 
 def fit_xgboost(params, X_train, y_train, X_eval, y_eval, seed):
-    """The published model with some settings replaced. Early stopping uses the eval days."""
+    """The model of train_baselines.py with these settings instead. Early stopping uses the eval days."""
     settings = model_settings(params, y_train)
     model = tb.make_xgboost(settings["scale_pos_weight"]).set_params(**settings, random_state=seed)
     model.fit(X_train, y_train, eval_set=[(X_eval, y_eval)], verbose=False)
@@ -277,12 +280,6 @@ def compare(dataset, seeds=SEEDS, fit=fit_xgboost, log=None):
 
     print("\n========== COMPARE (validation) ==========")
     print(seed_summary(table).to_string())
-    published_file = Path("outputs/metrics") / f"{files.folder}_baseline_summary.csv"
-    if published_file.exists() and 42 in seeds:
-        summary = pd.read_csv(published_file)
-        value = summary[(summary["model"] == "xgboost") & (summary["features"] == "all_features")]["val_pr_auc"].iloc[0]
-        print(f"\nCheck: published settings with seed 42 = {table['pr_auc'].iloc[list(seeds).index(42)]:.4f}, "
-              f"published result = {value:.4f}")
     print(f"\nTuned settings: {json.dumps({k: round(v, 4) for k, v in tuned.items()})}")
     print("DECISION: " + ("the tuned settings are better on every run." if decision["adopt_tuned"]
                           else "keep the published settings, the runs overlap."))

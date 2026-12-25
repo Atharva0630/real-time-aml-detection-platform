@@ -5,7 +5,7 @@ logistic_regression,all_features,Credit Card,250247,33,0,0,0.0,
 logistic_regression,all_features,Cash,91737,19,0,0,0.0,
 logistic_regression,all_features,Bitcoin,24329,10,22,0,0.0,0.0
 logistic_regression,all_features,Wire,30276,0,0,0,,
-xgboost,all_features,ACH,119195,834,605,359,0.4304556354916067,0.5933884297520661
+xgboost,all_features,ACH,119195,834,807,468,0.5611510791366906,0.5799256505576208
 xgboost,all_features,Cheque,347008,60,0,0,0.0,
 xgboost,all_features,Credit Card,250247,33,0,0,0.0,
 xgboost,all_features,Cash,91737,19,0,0,0.0,
@@ -17,9 +17,9 @@ logistic_regression,no_payment_format,Credit Card,250247,33,51,0,0.0,0.0
 logistic_regression,no_payment_format,Cash,91737,19,3,0,0.0,0.0
 logistic_regression,no_payment_format,Bitcoin,24329,10,198,0,0.0,0.0
 logistic_regression,no_payment_format,Wire,30276,0,0,0,,
-xgboost,no_payment_format,ACH,119195,834,473,218,0.26139088729016785,0.4608879492600423
-xgboost,no_payment_format,Cheque,347008,60,7,0,0.0,0.0
-xgboost,no_payment_format,Credit Card,250247,33,0,0,0.0,
-xgboost,no_payment_format,Cash,91737,19,0,0,0.0,
+xgboost,no_payment_format,ACH,119195,834,535,305,0.3657074340527578,0.5700934579439252
+xgboost,no_payment_format,Cheque,347008,60,58,0,0.0,0.0
+xgboost,no_payment_format,Credit Card,250247,33,29,0,0.0,0.0
+xgboost,no_payment_format,Cash,91737,19,11,0,0.0,0.0
 xgboost,no_payment_format,Bitcoin,24329,10,5,0,0.0,0.0
-xgboost,no_payment_format,Wire,30276,0,0,0,,
+xgboost,no_payment_format,Wire,30276,0,2,0,,0.0

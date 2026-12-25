@@ -2,7 +2,7 @@
 Train and compare the first supervised AML models on the Phase 3 features.
 
 - Logistic Regression (scaled features, class_weight="balanced")
-- XGBoost (scale_pos_weight, early stopping on the validation set)
+- XGBoost (settings found by tune_xgboost.py, early stopping on the validation set)
 
 Each model is trained twice: with all features, and without payment_format
 (to measure how much the models rely on the ACH shortcut in the synthetic data).
@@ -45,6 +45,24 @@ MINUTES = [
 
 # Share of transactions an investigation team could review (for the workload view)
 ALERT_BUDGETS = [0.001, 0.005, 0.01]   # top 0.1%, 0.5%, 1% of transactions
+
+
+# XGBoost settings chosen by tune_xgboost.py: 40 Optuna trials on the training days, then
+# five seeds against the earlier settings on validation. The same values, to the last digit,
+# are in outputs/metrics/hi_small_tuning_decision.json.
+XGBOOST_SETTINGS = {
+    "learning_rate": 0.023455263305252473,
+    "max_depth": 7,
+    "min_child_weight": 28.258071475335555,
+    "subsample": 0.8346890546064449,
+    "colsample_bytree": 0.7788125215395109,
+    "gamma": 0.18748876104562728,
+    "reg_alpha": 3.5226262022323547,
+    "reg_lambda": 0.43664398567249096,
+}
+# weight of a laundering payment = (normal / laundering) ** power, about 3 for HI-Small.
+# The settings before the tuning balanced the classes fully (power 1, about 1,283).
+POS_WEIGHT_POWER = 0.15434096222234386
 
 
 # ---------------------------------------------------------------- data
@@ -135,12 +153,8 @@ def make_xgboost(scale_pos_weight):
     from xgboost import XGBClassifier
     return XGBClassifier(
         n_estimators=1000,
-        learning_rate=0.05,
-        max_depth=6,
-        subsample=0.8,
-        colsample_bytree=0.8,
-        min_child_weight=5,
         tree_method="hist",
+        **XGBOOST_SETTINGS,
         scale_pos_weight=scale_pos_weight,
         eval_metric="aucpr",
         early_stopping_rounds=50,
@@ -154,8 +168,8 @@ def fit_model(name, X_train, y_train, X_val, y_val):
         model = make_logistic_regression()
         model.fit(X_train, y_train)
     elif name == "xgboost":
-        spw = float((y_train == 0).sum() / max((y_train == 1).sum(), 1))
-        model = make_xgboost(spw)
+        ratio = float((y_train == 0).sum() / max((y_train == 1).sum(), 1))
+        model = make_xgboost(ratio ** POS_WEIGHT_POWER)
         model.fit(X_train, y_train, eval_set=[(X_val, y_val)], verbose=False)
     else:
         raise ValueError(name)

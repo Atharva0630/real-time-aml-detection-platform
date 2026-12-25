@@ -563,14 +563,14 @@ dataset (HI-Small, 5.1M transactions).
 |---|---|
 | Ingestion | Raw CSV validated row by row → Parquet; invalid rows quarantined |
 | Features | 28 leakage-safe features from strictly earlier transactions: history, fan-in/out, pass-through, cycles |
-| Model | XGBoost; thresholds chosen on a separate validation period; the test period only reports results |
+| Model | XGBoost, tuned with Optuna; thresholds chosen on a separate validation period; the test period only reports results |
 | Explanations | Exact SHAP values → plain-English reason codes per alert |
 | Scoring | 0–100 risk score, High / Medium / Low tiers, calibrated probability |
 | This dashboard | Presentation layer + case management (SQLite) |
 
 **Batch and live.** The same model and rules run in two ways: on files (batch) and on payments
-read one by one from Kafka (live). Replaying the test period through Kafka gave exactly the same
-9,596 alerts as the batch run. Choose which alerts to see under "Alerts from" in the sidebar.
+read one by one from Kafka (live). Replaying the test period through Kafka gives the same alerts
+as the batch run. Choose which alerts to see under "Alerts from" in the sidebar.
 
 **Architecture.** The dashboard reads both through one data-access module and stores
 investigators' decisions separately.
